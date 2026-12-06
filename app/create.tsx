@@ -509,6 +509,7 @@ export default function CreateHabitScreen() {
               defaultValue=""
               onChange={(event) => handleNameChange(event.nativeEvent.text)}
               placeholder={t("creation.namePlaceholder")}
+              maxLength={200}
               autoFocus
               className="text-primary text-base px-md py-md min-h-[52px]"
               style={{

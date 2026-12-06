@@ -47,7 +47,7 @@ internal class NoteEditorViewportController(
   private val gap = PixelUtil.toPixelFromDIP(12f).toInt()
   private var disposed = false
   private val frameState = EditorViewportFrameState<ReactEditText>(
-    scrollView.scrollX, scrollView.scrollY, scrollView.height, screenTop(scrollView),
+    scrollView.scrollX, scrollView.scrollY, scrollView.height, windowTop(scrollView),
   )
 
   init {
@@ -68,7 +68,7 @@ internal class NoteEditorViewportController(
   override fun onPreDraw(): Boolean {
     if (disposed || !scrollView.isShown) return true
     val input = focusedNoteInput() ?: return true
-    val plan = frameState.plan(input, scrollView.height, screenTop(scrollView)) ?: return true
+    val plan = frameState.plan(input, scrollView.height, windowTop(scrollView)) ?: return true
     if (!initializedInputs.containsKey(input)) {
       initializedInputs[input] = true
       if (nativeId(input)?.startsWith("note-editor-end:") == true) {
@@ -123,7 +123,7 @@ internal class NoteEditorViewportController(
     if (disposed) return
     val input = focusedNoteInput()
     frameState.onDraw(input, scrollView.scrollX, scrollView.scrollY,
-      scrollView.height, screenTop(scrollView), input?.let { snapshot(it) })
+      scrollView.height, windowTop(scrollView), input?.let { snapshot(it) })
   }
 
   fun dispose() {
@@ -164,6 +164,8 @@ internal class NoteEditorViewportController(
     val actions = findActions(card, "note-editor-actions:$key") ?: return null
     val viewport = Rect()
     if (!scrollView.getGlobalVisibleRect(viewport) || viewport.height() <= 0 || actions.height <= 0) return null
+    // The visible rectangle is relative to the root, not to the display.
+    viewport.offset(0, windowTop(scrollView.rootView))
     val layout = input.layout ?: return null
     if (layout.width != input.width - input.compoundPaddingLeft - input.compoundPaddingRight || layout.lineCount <= 0) return null
     val textLength = input.text?.length ?: return null
@@ -175,8 +177,8 @@ internal class NoteEditorViewportController(
     val bottom = input.totalPaddingTop - input.scrollY + layout.getLineBottom(line)
     if (top < 0 || bottom <= top || bottom > clip.height) return null
     return Snapshot(
-      input, viewport.top, viewport.bottom, screenTop(input) + scrollView.scrollY,
-      clip.height, screenTop(actions) + scrollView.scrollY, actions.height,
+      input, viewport.top, viewport.bottom, windowTop(input) + scrollView.scrollY,
+      clip.height, windowTop(actions) + scrollView.scrollY, actions.height,
       top, bottom, start, end, textLength,
     )
   }
@@ -192,9 +194,9 @@ internal class NoteEditorViewportController(
 
   private fun nativeId(view: View): String? = view.getTag(R.id.view_tag_native_id) as? String
 
-  private fun screenTop(view: View): Int {
+  private fun windowTop(view: View): Int {
     val location = IntArray(2)
-    view.getLocationOnScreen(location)
+    view.getLocationInWindow(location)
     return location[1]
   }
 }

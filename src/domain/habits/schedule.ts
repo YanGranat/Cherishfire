@@ -79,7 +79,7 @@ export function createScheduleDateFacts(targetDate: string): ScheduleDateFacts {
 }
 
 function findLastCompletionDateBefore(
-  records: ScheduleRecord[] | undefined,
+  records: readonly ScheduleRecord[] | undefined,
   targetDate: string,
   versionStartDate: string
 ): string | null {
@@ -177,6 +177,7 @@ function matchesResolvedSchedule(
   lastCompletionDate: string | null,
   dateFacts?: Readonly<ScheduleDateFacts>,
   effectiveStartCivilDay?: number,
+  completedOnTarget = false,
 ): boolean {
   if (targetDate < effectiveStartDate) return false;
   const matchingDateFacts =
@@ -195,6 +196,7 @@ function matchesResolvedSchedule(
       );
     case "interval": {
       if (effectiveSchedule.fromCompletion === true) {
+        if (completedOnTarget && targetDate >= versionStartDate) return true;
         if (!lastCompletionDate) return targetDate >= versionStartDate;
         const nextDueCivilDay = getNextDueCivilDay(
           lastCompletionDate,
@@ -239,6 +241,7 @@ export function createHabitScheduleMatcher(
         .map((record) => record.date)
         .sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
     : [];
+  const completedDays = new Set(completionDates);
   const nextDueDayCache = new Map<string, number>();
   const startCivilDayCache = new Map<string, number>();
 
@@ -262,6 +265,11 @@ export function createHabitScheduleMatcher(
       resolved.schedule.type === "interval" &&
       resolved.schedule.fromCompletion === true
     ) {
+      // An earlier completion can move the next due date, but it must not
+      // erase a completion already recorded under this schedule version.
+      if (targetDate >= resolved.versionStartDate && completedDays.has(targetDate)) {
+        return true;
+      }
       if (!lastCompletionDate) {
         return targetDate >= resolved.versionStartDate;
       }
@@ -309,8 +317,8 @@ export function isHabitScheduledForDate(
   schedule: RepeatSchedule,
   startDate: string,
   targetDate: string,
-  records?: ScheduleRecord[],
-  scheduleHistory?: ScheduleHistoryEntry[]
+  records?: readonly ScheduleRecord[],
+  scheduleHistory?: readonly ScheduleHistoryEntry[]
 ): boolean {
   const resolved = resolveScheduleVersion(
     schedule,
@@ -318,9 +326,9 @@ export function isHabitScheduledForDate(
     targetDate,
     scheduleHistory
   );
-  const lastCompletionDate =
-    resolved.schedule.type === "interval" &&
-    resolved.schedule.fromCompletion === true
+  const completionLed =
+    resolved.schedule.type === "interval" && resolved.schedule.fromCompletion === true;
+  const lastCompletionDate = completionLed
       ? findLastCompletionDateBefore(
           records,
           targetDate,
@@ -332,7 +340,12 @@ export function isHabitScheduledForDate(
     resolved.startDate,
     resolved.versionStartDate,
     targetDate,
-    lastCompletionDate
+    lastCompletionDate,
+    undefined,
+    undefined,
+    completionLed && (records?.some(
+      (record) => record.date === targetDate && COMPLETION_STATUSES.has(record.status),
+    ) ?? false),
   );
 }
 
@@ -360,6 +373,8 @@ export function partitionRecordsForScheduleVersion<T extends ScheduleRecord>(
       continue;
     }
 
+    // Only earlier kept records count here. An out-of-plan record cannot
+    // preserve itself when a start-date edit revalidates the history.
     if (
       isHabitScheduledForDate(
         schedule,

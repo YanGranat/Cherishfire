@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { withAuditDeadline } from "./fixtures/with-audit-deadline";
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
@@ -28,36 +30,45 @@ interface ReviewedResidual {
 }
 // Reviewed risk is a ceiling; withdrawn findings and lower severities are valid.
 const REVIEWED_RESIDUAL_PACKAGES: Readonly<Record<string, ReviewedResidual>> = {
-  "@expo/cli": { severity: "moderate", via: ["@expo/config", "@expo/config-plugins", "@expo/metro-config", "@expo/prebuild-config", "glob", "minimatch"] },
-  "@expo/config": { severity: "moderate", via: ["@expo/config-plugins", "deepmerge", "glob"] },
-  "@expo/config-plugins": { severity: "moderate", via: ["glob", "xcode"] },
-  "@expo/fingerprint": { severity: "moderate", via: ["glob", "minimatch"] },
-  "@expo/metro-config": { severity: "moderate", via: ["@expo/config", "glob"] },
-  "@expo/prebuild-config": { severity: "moderate", via: ["@expo/config", "@expo/config-plugins"] },
+  // Toolchain consumers process build inputs, not imported user data.
+  "@expo/cli": { severity: "moderate", via: ["@react-native/dev-middleware", "minimatch"] },
+  "@expo/fingerprint": { severity: "moderate", via: ["minimatch"] },
+  "@jest/transform": { severity: "moderate", via: ["babel-plugin-istanbul"] },
+  "@react-native/babel-plugin-codegen": { severity: "moderate", via: ["@react-native/codegen"] },
+  "@react-native/babel-preset": { severity: "moderate", via: ["@react-native/babel-plugin-codegen"] },
+  "@react-native/codegen": { severity: "moderate", via: ["glob"] },
+  "@react-native/community-cli-plugin": { severity: "moderate", via: ["@react-native/dev-middleware"] },
+  "@react-native/dev-middleware": { severity: "moderate", via: ["chromium-edge-launcher"] },
+  "babel-jest": { severity: "moderate", via: ["@jest/transform", "babel-plugin-istanbul"] },
+  "babel-plugin-istanbul": { severity: "moderate", via: ["test-exclude"] },
+  "babel-preset-expo": { severity: "moderate", via: ["@react-native/babel-preset"] },
+  "chromium-edge-launcher": { severity: "moderate", via: ["rimraf"] },
+  expo: { severity: "moderate", via: ["@expo/cli", "@expo/fingerprint", "babel-preset-expo"] },
+  glob: { severity: "moderate", via: [1_250_742, 1_250_818, 1_251_594, "minimatch"] },
+  minimatch: { severity: "moderate", via: [1_244_623, 1_251_034] },
+  "react-native": { severity: "moderate", via: ["@react-native/codegen", "@react-native/community-cli-plugin", "babel-jest", "glob"] },
+  "react-native-reanimated": { severity: "moderate", via: ["react-native"] },
+  rimraf: { severity: "moderate", via: ["glob"] },
+  "test-exclude": { severity: "moderate", via: ["glob"] },
+  // Native URL decoding is checked below. Metro reads the app's own images.
   "decode-uri-component": { severity: "high", via: [1_147_955, 1_243_857] },
-  deepmerge: { severity: "low", via: [1_243_505] },
-  expo: { severity: "moderate", via: ["@expo/cli", "@expo/config", "@expo/config-plugins", "@expo/fingerprint", "@expo/metro-config", "expo-asset", "expo-constants"] },
-  "expo-asset": { severity: "moderate", via: ["expo-constants"] },
-  "expo-constants": { severity: "moderate", via: ["@expo/config"] },
-  "expo-linking": { severity: "moderate", via: ["expo-constants"] },
-  "expo-notifications": { severity: "moderate", via: ["expo-constants"] },
-  "expo-router": { severity: "high", via: ["expo-constants", "expo-linking", "query-string"] },
-  glob: { severity: "moderate", via: [1_244_013, "minimatch"] },
+  "expo-router": { severity: "high", via: ["query-string"] },
   "image-size": { severity: "high", via: [1_239_765, 1_239_766] },
-  minimatch: { severity: "moderate", via: [1_244_623] },
   "query-string": { severity: "high", via: ["decode-uri-component"] },
-  uuid: { severity: "moderate", via: [1_119_441] },
-  xcode: { severity: "moderate", via: ["uuid"] },
+  // App localization resources are bundled; resources from imports are never loaded.
+  i18next: { severity: "moderate", via: [1_250_194] },
 };
 const REVIEWED_ADVISORY_SEVERITIES: Readonly<Record<number, Severity>> = {
-  1_119_441: "moderate",
   1_147_955: "moderate",
   1_239_765: "high",
   1_239_766: "high",
-  1_243_505: "low",
   1_243_857: "high",
-  1_244_013: "moderate",
   1_244_623: "moderate",
+  1_250_194: "moderate",
+  1_250_742: "moderate",
+  1_250_818: "moderate",
+  1_251_034: "moderate",
+  1_251_594: "moderate",
 };
 
 function assertReviewedDependencyReport(report: AuditReport): void {
@@ -100,10 +111,10 @@ function auditDependencyReportPolicy(): void {
   assertReviewedDependencyReport(reportFor({ "decode-uri-component": { severity: "moderate", via: [{ source: 1_243_857, severity: "moderate" }] } }, { moderate: 1 }));
   assert.throws(() => assertReviewedDependencyReport(reportFor({ "unknown-package": { severity: "low", via: [{ source: 1_243_505, severity: "low" }] } }, { low: 1 })), /unreviewed vulnerable package/);
   assert.throws(() => assertReviewedDependencyReport(reportFor({ "decode-uri-component": { severity: "high", via: [{ source: 9_999_999, severity: "high" }] } }, { high: 1 })), /unreviewed advisory/);
-  assert.throws(() => assertReviewedDependencyReport(reportFor({ uuid: { severity: "high", via: [{ source: 1_119_441, severity: "moderate" }] } }, { high: 1 })), /vulnerability severity increased/);
+  assert.throws(() => assertReviewedDependencyReport(reportFor({ i18next: { severity: "high", via: [{ source: 1_250_194, severity: "moderate" }] } }, { high: 1 })), /vulnerability severity increased/);
   assert.throws(() => assertReviewedDependencyReport(reportFor({ "decode-uri-component": { severity: "high", via: [{ source: 1_147_955, severity: "high" }] } }, { high: 1 })), /advisory severity increased/);
-  assert.throws(() => assertReviewedDependencyReport(reportFor({ uuid: { severity: "moderate", via: [{ source: 1_243_857, severity: "high" }] } }, { moderate: 1 })), /unreviewed advisory/);
-  assert.throws(() => assertReviewedDependencyReport(reportFor({ "expo-router": { severity: "moderate", via: ["uuid"] }, uuid: { severity: "moderate", via: [{ source: 1_119_441, severity: "moderate" }] } }, { moderate: 2 })), /unreviewed vulnerable dependency link/);
+  assert.throws(() => assertReviewedDependencyReport(reportFor({ i18next: { severity: "moderate", via: [{ source: 1_243_857, severity: "high" }] } }, { moderate: 1 })), /unreviewed advisory/);
+  assert.throws(() => assertReviewedDependencyReport(reportFor({ "expo-router": { severity: "moderate", via: ["i18next"] }, i18next: { severity: "moderate", via: [{ source: 1_250_194, severity: "moderate" }] } }, { moderate: 2 })), /unreviewed vulnerable dependency link/);
   const wrongCounts = structuredClone(original);
   wrongCounts.metadata!.vulnerabilities!.high = 0;
   assert.throws(() => assertReviewedDependencyReport(wrongCounts), /metadata must match/);
@@ -133,12 +144,15 @@ const BUILD_OR_SERIALIZATION_ONLY_PACKAGES = [
   "@expo/cli", "@expo/config", "@expo/config-plugins", "@expo/fingerprint",
   "@expo/metro-config", "@expo/prebuild-config", "deepmerge", "glob", "minimatch",
   "uuid", "xcode", "query-string", "decode-uri-component", "image-size", "metro", "@expo/metro",
+  "tar", "@react-native/dev-middleware", "@react-native/codegen", "rimraf",
 ];
 
 function auditRuntimeImportBoundary(source: string, fileName: string): void {
   const tree = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const imports: string[] = [];
   const visit = (node: ts.Node): void => {
+    assert.ok(!(ts.isIdentifier(node) || ts.isStringLiteral(node)) ||
+      node.text !== "addResourceBundle", "application resources must not use dynamic bundle merging");
     if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly && ts.isStringLiteral(node.moduleSpecifier)) imports.push(node.moduleSpecifier.text);
     if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) imports.push(node.moduleSpecifier.text);
     if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
@@ -426,6 +440,32 @@ async function auditInstalledInterop(): Promise<void> {
   assert.equal(forge.pem.decode(forge.pem.encode({ type: "TEST", body: "a" }))[0].body, "a");
   assert.equal(typeof requireDependency("compression")(), "function");
   assert.equal(new (requireDependency("undici").Headers)({ accept: "application/json" }).get("accept"), "application/json");
+
+  const cliManifest = requireDependency.resolve("@expo/cli/package.json");
+  const cliRequire = createRequire(cliManifest);
+  const tar = cliRequire("tar");
+  const { extractAsync } = cliRequire("./build/src/utils/tar.js");
+  const { extractLocalNpmTarballAsync } = cliRequire("./build/src/utils/npm.js");
+  const scratch = mkdtempSync(resolve(tmpdir(), "archive-audit-"));
+  try {
+    const archive = resolve(scratch, "fixture.tar");
+    const destination = resolve(scratch, "out");
+    mkdirSync(destination);
+    writeFileSync(resolve(scratch, "entry.txt"), "archive fixture");
+    await tar.create({ cwd: scratch, file: archive }, ["entry.txt"]);
+    await extractAsync(archive, destination);
+    assert.equal(readFileSync(resolve(destination, "entry.txt"), "utf8"), "archive fixture");
+    const templateDestination = resolve(scratch, "template");
+    const templateDigest = await extractLocalNpmTarballAsync(archive, {
+      cwd: templateDestination,
+      name: "Fixture",
+      strip: 0,
+    });
+    assert.equal(templateDigest, createHash("md5").update(readFileSync(archive)).digest("hex"));
+    assert.equal(readFileSync(resolve(templateDestination, "entry.txt"), "utf8"), "archive fixture");
+  } finally {
+    rmSync(scratch, { recursive: true });
+  }
 }
 
 async function main(): Promise<void> {

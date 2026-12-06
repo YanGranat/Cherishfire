@@ -26,6 +26,7 @@ interface EditRowsProps {
   onReminderPress: () => void;
   showHeader?: boolean;
   disabled?: boolean;
+  rowMinHeight?: number;
 }
 export const EditRows = React.memo(function EditRows({
   repeatSchedule,
@@ -37,6 +38,7 @@ export const EditRows = React.memo(function EditRows({
   onReminderPress,
   showHeader = true,
   disabled = false,
+  rowMinHeight = 40,
 }: EditRowsProps) {
   const { t } = useTranslation();
   const language = useVisualLanguage();
@@ -151,7 +153,7 @@ export const EditRows = React.memo(function EditRows({
               }}
               className="flex-row items-center justify-between px-md"
               style={{
-                minHeight: 40,
+                minHeight: rowMinHeight,
                 opacity: disabled ? 0.7 : 1,
                 backgroundColor:
                   pressedRowIndex === index

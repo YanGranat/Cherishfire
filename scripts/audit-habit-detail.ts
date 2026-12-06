@@ -698,6 +698,7 @@ function auditCivilDateConfirmation(route: string, controller: string): void {
       {
         habitRef,
         habitId: 41,
+        writeOptions: {},
         updateHabit: async (_id: number, patch: Record<string, unknown>) => {
           effects.push("apply");
           projected.push(patch.startDate as string);

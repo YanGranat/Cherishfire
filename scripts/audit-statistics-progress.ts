@@ -324,7 +324,109 @@ function createStatisticsSource(
     ...overrides,
   };
 }
+const completionDaySource = createStatisticsSource({
+  todayStr: "2033-01-12",
+  allHabits: [
+    createStatisticsHabit({ id: 1, name: "Future", startDate: "2033-01-13", scheduleHistory: [] }),
+    createStatisticsHabit({
+      id: 2, name: "Pending", startDate: "2033-01-11", scheduleHistory: [],
+      repeatSchedule: { type: "weekdays", days: [2] },
+    }),
+    createStatisticsHabit({
+      id: 3, name: "Skipped", startDate: "2033-01-10", scheduleHistory: [],
+      repeatSchedule: { type: "weekdays", days: [3] },
+    }),
+  ],
+  allRecords: [createStatisticsRecord({ habitId: 3, date: "2033-01-12", status: "skipped" })],
+});
+const completionDayStats = getStatisticsPeriod(completionDaySource, "week", 0).stats;
+assert.deepEqual(
+  completionDayStats.barChartData.slice(0, 4).map(({ hasPlan, value, isFuture }) => [hasPlan, value, isFuture]),
+  [[false, 0, false], [true, 0, false], [true, 0, false], [true, 0, true]],
+  "no plan, planned zero, all skipped, and future occurrences must remain distinct",
+);
+assert.deepEqual(
+  completionDayStats.habitBreakdown.map(({ habitId, completionRate }) => [habitId, completionRate]),
+  [[2, 0], [1, null], [3, null]],
+  "zero rates precede unavailable rates; future and skipped rows are not zero",
+);
+
+const archiveDaySource = createStatisticsSource({
+  todayStr: "2033-01-15",
+  allHabits: [createStatisticsHabit({
+    startDate: "2033-01-10", scheduleHistory: [],
+    archiveHistory: [{
+      archivedAt: 10, restoredAt: 11, archivedDate: "2033-01-11", restoredDate: "2033-01-14",
+    }],
+  })],
+  allRecords: [
+    createStatisticsRecord({ id: 1, date: "2033-01-10", status: "done" }),
+    createStatisticsRecord({ id: 2, date: "2033-01-11", status: "maximum" }),
+    createStatisticsRecord({ id: 3, date: "2033-01-12", status: "done" }),
+    createStatisticsRecord({ id: 4, date: "2033-01-14", status: "minimum" }),
+  ],
+});
+for (const period of ["week", "month", "year"] as const) {
+  const stats = getStatisticsPeriod(archiveDaySource, period, 0).stats;
+  const heat = (date: string) => stats.heatmapData.find((cell) => cell.date === date);
+  assert.equal(stats.progressCounts.completed, 3);
+  assert.equal(stats.perfectDays.count, 3);
+  assert.equal(stats.habitBreakdown[0].completionRate, 75);
+  assert.equal(stats.habitBreakdown[0].currentStreak, 1);
+  assert.equal(heat("2033-01-11")?.completedCount, 1, "the archive start counts as completed");
+  assert.equal(heat("2033-01-12")?.scheduledCount, 0, "a record inside a pause cannot reintroduce a plan");
+  assert.equal(heat("2033-01-13")?.score, 0, "a pause is neither a missed day nor a completion");
+}
+
+const shortMonthStats = getStatisticsPeriod(createStatisticsSource({
+  todayStr: "2033-02-28",
+  allHabits: [createStatisticsHabit({
+    startDate: "2033-01-01", scheduleHistory: [], repeatSchedule: { type: "monthly", dates: [29, 30, 31] },
+  })],
+  allRecords: [],
+}), "month", 0).stats;
+assert.equal(shortMonthStats.isEmpty, true, "nonexistent monthly dates cannot create missed occurrences");
+assert.equal(shortMonthStats.heatmapData.some(({ score }) => score < 0), false);
 const activityDate = "2026-08-25";
+const seriesSource = createStatisticsSource({
+  todayStr: "2033-02-14",
+  allHabits: [createStatisticsHabit({ startDate: "2033-02-07", scheduleHistory: [] })],
+  allRecords: Array.from({ length: 6 }, (_, index) =>
+    createStatisticsRecord({ id: index + 1, date: `2033-02-${String(index + 7).padStart(2, "0")}` })),
+});
+const liveStreak = getStatisticsPeriod({ ...seriesSource, todayStr: "2033-02-13" }, "week", 0);
+assert.equal(liveStreak.stats.habitBreakdown[0].currentStreak, 6, "an unmarked current day does not end the live series");
+getStatisticsPeriod(seriesSource, "week", 0);
+const todayPreparedStreak = peekStreakStats(seriesSource.allHabits[0], seriesSource.allRecords, seriesSource.todayStr);
+assert.ok(todayPreparedStreak);
+const pastStreak = getStatisticsPeriod(seriesSource, "week", -1);
+assert.equal(pastStreak.stats.habitBreakdown[0].currentStreak, 0, "an unmarked final day in a closed week ends its series");
+assert.equal(peekStreakStats(seriesSource.allHabits[0], seriesSource.allRecords, "2033-02-13"), null, "historic statistics must not populate the live detail cache");
+assert.equal(peekStreakStats(seriesSource.allHabits[0], seriesSource.allRecords, seriesSource.todayStr), todayPreparedStreak);
+
+const largeStreakSource = createStatisticsSource({
+  todayStr: "2033-02-14",
+  allRecords: [],
+  allHabits: Array.from({ length: 103 }, (_, index) =>
+    createStatisticsHabit({ id: index + 50, startDate: "2033-02-07", scheduleHistory: [] })),
+});
+getStatisticsPeriod(largeStreakSource, "week", 0);
+assert.ok(largeStreakSource.allHabits.every((habit) =>
+  peekStreakStats(habit, [], largeStreakSource.todayStr) !== null
+), "statistics warming must not thrash the detail cache when the active collection exceeds its default bound");
+getStatisticsPeriod({ ...largeStreakSource, allHabits: [] }, "week", 0);
+assert.equal(peekStreakStats(largeStreakSource.allHabits[0], [], largeStreakSource.todayStr), null, "a replaced collection must release old habit streak entries");
+
+const yearDays = Array.from({ length: 365 }, (_, index) =>
+  new Date(Date.UTC(2033, 0, index + 1)).toISOString().slice(0, 10));
+const nearlyCompleteYear = createStatisticsSource({
+  todayStr: "2033-12-31",
+  allHabits: [createStatisticsHabit({ startDate: yearDays[0], scheduleHistory: [] })],
+  allRecords: yearDays.slice(0, -1).map((date, index) =>
+    createStatisticsRecord({ id: index + 1, date })),
+});
+assert.equal(getStatisticsPeriod(nearlyCompleteYear, "year", 0).stats.habitBreakdown[0].completionRate, 99);
+
 const activityHabits = Array.from({ length: 3 }, (_, index) =>
   createStatisticsHabit({ id: index + 1, name: `Activity ${index + 1}` }),
 );
@@ -812,7 +914,7 @@ const excludedArchive = getStatisticsPeriod(
   0,
 );
 assert.equal(excludedArchive.cacheHit, false);
-assert.equal(excludedArchive.stats.emptyReason, "no-habits");
+assert.equal(excludedArchive.stats.emptyReason, "no-scheduled");
 const nextDay = getStatisticsPeriod(
   { ...sharedSource, todayStr: "2026-08-30" },
   "week",
@@ -1550,6 +1652,14 @@ function runHabitBreakdownMemoLifecycle(
     false,
     "visual preference changes must still update each row's primitive colors",
   );
+  const rates = getHabitBreakdownItems(harness.render([
+    { ...firstHabits[0], completionRate: 0 },
+    { ...firstHabits[1], completionRate: null },
+  ]), harness.itemType);
+  const showsRate = (item: AuditElement, label: string) =>
+    findAuditElements(harness.renderItem(item), (element) => element.props.children === label).length;
+  assert.equal(showsRate(rates[0], "0%"), 1, "a known zero retains the percent label");
+  assert.equal(showsRate(rates[1], "—"), 1, "an unavailable rate uses a dash without a percent sign");
 }
 function runBarChartSlotLifecycle(
   transform?: (source: string) => string,
@@ -1558,7 +1668,8 @@ function runBarChartSlotLifecycle(
   const labels = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
   const points = Array.from({ length: 5 }, (_, index) => ({
     label: `9999-12-${27 + index}`,
-    value: index * 20,
+    value: index < 2 ? 0 : index * 20,
+    hasPlan: index !== 0,
     isFuture: false,
     isToday: index === 4,
   }));
@@ -1587,6 +1698,12 @@ function runBarChartSlotLifecycle(
   );
   assert.equal(barSlots[5].props.children, undefined);
   assert.equal(barSlots[6].props.children, undefined);
+  const fillHeights = (slot: AuditElement) => findAuditElements(slot, (element) =>
+    (element.props.style as { backgroundColor?: string } | undefined)?.backgroundColor === "accent")
+    .map((element) => (element.props.style as { height: number }).height);
+  assert.deepEqual(fillHeights(barSlots[0]), [], "an unplanned day has no accent fill");
+  assert.deepEqual(fillHeights(barSlots[1]), [2], "planned zero retains the minimum accent fill");
+  assert.ok(fillHeights(barSlots[2])[0] > 2, "a completed day retains its proportional accent fill");
   const labelElements = findAuditElements(
     tree,
     (element) =>
@@ -1882,8 +1999,8 @@ assertRenderMutationRejected(
         "const HabitBreakdownItem = React.memo(function HabitBreakdownItem(",
         "function HabitBreakdownItem(",
       ),
-      "\n});\n// Habits are sorted by completion rate descending.",
-      "\n}\n// Habits are sorted by completion rate descending.",
+      "\n});\n// Habits are sorted by completion rate descending",
+      "\n}\n// Habits are sorted by completion rate descending",
     ),
   /memoized component boundary/,
 );
@@ -1908,6 +2025,24 @@ assertRenderMutationRejected(
       "{chartData.filter((point) => point != null).map((point, i) => {",
     ),
   /render seven physical chart slots/,
+);
+assertRenderMutationRejected(
+  "the completion chart fills unplanned tracks",
+  "bar",
+  (source) => replaceExactlyOnce(source, "{point.hasPlan && (", "{true && ("),
+  /an unplanned day has no accent fill/,
+);
+assertRenderMutationRejected(
+  "the completion chart hides planned zero",
+  "bar",
+  (source) => replaceExactlyOnce(source, "{point.hasPlan && (", "{point.value > 0 && ("),
+  /planned zero retains the minimum accent fill/,
+);
+assertRenderMutationRejected(
+  "unavailable habit rates render as zero",
+  "habit",
+  (source) => replaceExactlyOnce(source, 'completionRate == null ? "—"', 'completionRate == null ? "0%"'),
+  /an unavailable rate uses a dash/,
 );
 const root = resolve(import.meta.dirname, "..");
 const summarySource = readFileSync(
@@ -1946,6 +2081,7 @@ const homeSource = readFileSync(resolve(root, "app/index.tsx"), "utf8");
 type AuditBarDataPoint = {
   label: string;
   value: number;
+  hasPlan: boolean;
   isFuture: boolean;
   isToday: boolean;
 };
@@ -1963,6 +2099,7 @@ const createBarSlots = loadBarChartSlots(barChartSource);
 const completeWeekPoints = Array.from({ length: 7 }, (_, index) => ({
   label: `day-${index}`,
   value: index * 10,
+  hasPlan: true,
   isFuture: false,
   isToday: index === 4,
 }));
@@ -2038,11 +2175,6 @@ assert.match(
   "a source replacement must create a fresh bounded period cache",
 );
 assert.match(domainSource, /const scheduleMatcherByHabit = new Map/);
-assert.match(
-  sessionSource,
-  /prepareStreakStats\(habit, records, evaluationDate\)\.stats\.current/,
-  "statistics prewarm must also prepare the same bounded streak model consumed by Habit detail",
-);
 assert.match(
   hookSource,
   /const previousTarget = getStatisticsNavigationTarget\([\s\S]{0,180}visibleTarget,[\s\S]{0,80}"prev",[\s\S]{0,80}source\.todayStr[\s\S]{0,500}\.\.\.adjacentTargets,[\s\S]{0,120}\.\.\.CURRENT_STATISTICS_PERIOD_TARGETS/,

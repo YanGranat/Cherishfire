@@ -23,7 +23,11 @@ import {
 import { isCompleteStatisticsBlockOrder } from "@/utils/statistics-block-orders";
 import type { ArchivePeriod } from "@/types/habit";
 import { isSupportedLanguage } from "@/domain/settings/supported-language";
-import { normalizeArchiveHistory } from "@/domain/habits/archive-periods";
+import {
+  captureLegacyArchiveDates,
+  normalizeArchiveHistory,
+  repairArchiveTimeline,
+} from "@/domain/habits/archive-periods";
 import {
   isValidReminderTime,
   parseReminderTimes,
@@ -246,6 +250,13 @@ function requireInteger(
     throw new Error(`Invalid ${field}`);
   }
   return value;
+}
+
+function validateTextEncoding(value: string, field: string): void {
+  // With the Unicode flag, a well-formed surrogate pair is one code point.
+  if (/[\uD800-\uDFFF]/u.test(value)) {
+    throw new Error(`Invalid ${field}`);
+  }
 }
 
 function requireIntegerArray(
@@ -777,6 +788,10 @@ function validateNormalizedImportRows(params: {
   const displayOrders = new Set<number>();
   for (let index = 0; index < params.habits.length; index += 1) {
     const habit = params.habits[index];
+    validateTextEncoding(habit.name, `habits[${index}].name`);
+    if (habit.description != null) {
+      validateTextEncoding(habit.description, `habits[${index}].description`);
+    }
     requireInteger(habit.id, `habits[${index}].id`, { min: 1 });
     requireInteger(habit.displayOrder, `habits[${index}].displayOrder`, {
       min: 0,
@@ -826,11 +841,10 @@ function validateNormalizedImportRows(params: {
       throw new Error(`Invalid day_records[${index}].date`);
     }
     const key = `${record.habitId}:${record.date}`;
-    if (
-      dayRecordIds.has(record.id) ||
-      dayRecordKeys.has(key) ||
-      !habitIds.has(record.habitId)
-    ) {
+    if (dayRecordKeys.has(key)) {
+      throw new Error(`Duplicate habit and date in day_records[${index}]`);
+    }
+    if (dayRecordIds.has(record.id) || !habitIds.has(record.habitId)) {
       throw new Error(`Invalid day_records[${index}]`);
     }
     dayRecordIds.add(record.id);
@@ -848,6 +862,7 @@ function validateNormalizedImportRows(params: {
   const noteIds = new Set<number>();
   for (let index = 0; index < params.notes.length; index += 1) {
     const note = params.notes[index];
+    validateTextEncoding(note.text, `notes[${index}].text`);
     requireInteger(note.id, `notes[${index}].id`, { min: 1 });
     requireInteger(note.habitId, `notes[${index}].habitId`, { min: 1 });
     if (!isCivilDateKey(note.date)) {
@@ -875,11 +890,6 @@ function validateNormalizedImportRows(params: {
     const setting = params.settings[index];
     if (!setting.key || settingKeys.has(setting.key)) {
       throw new Error(`Invalid settings[${index}].key`);
-    }
-    try {
-      JSON.parse(setting.value);
-    } catch {
-      throw new Error(`Invalid settings[${index}].value`);
     }
     settingKeys.add(setting.key);
   }
@@ -1031,12 +1041,13 @@ function settingSignatureEntry(row: ExportedSettingRow): string {
 
 function buildDateSignatureMap<T extends { date: string }>(
   rows: T[],
-  toSignatureEntry: (row: T) => string,
+  entries: string[],
 ): Record<string, string> {
   const grouped = new Map<string, string[]>();
-  for (const row of rows) {
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
     const existing = grouped.get(row.date);
-    const entry = toSignatureEntry(row);
+    const entry = entries[index];
     if (existing) {
       existing.push(entry);
     } else {
@@ -1082,11 +1093,11 @@ function buildIntegrityFromRows(params: {
     settings_signature: buildSignatureFromEntries(settingEntries),
     day_records_date_signatures: buildDateSignatureMap(
       params.day_records,
-      dayRecordSignatureEntry,
+      dayRecordEntries,
     ),
     notes_date_signatures: buildDateSignatureMap(
       params.notes,
-      noteSignatureEntry,
+      noteEntries,
     ),
   };
 }
@@ -1442,18 +1453,12 @@ export function normalizeImportData(jsonString: string): NormalizedImportData {
   }
 
   const transferSettings = prepareColorSettingsForTransfer(completedSettings);
-  validateNormalizedImportRows({
-    habits: normalizedHabits,
-    dayRecords: normalizedDayRecords,
-    notes: normalizedNotes,
-    settings: transferSettings,
-  });
-  const transferIntegrity = buildIntegrityFromRows({
-    habits: normalizedHabits,
-    day_records: normalizedDayRecords,
-    notes: normalizedNotes,
-    settings: transferSettings,
-  });
+  validateSettingsSemantics(transferSettings, new Set(normalizedHabits.map((habit) => habit.id)));
+  const transferIntegrity: ExportIntegrity = {
+    ...sourceIntegrity,
+    settings_count: transferSettings.length,
+    settings_signature: buildSignatureFromEntries(transferSettings.map(settingSignatureEntry)),
+  };
 
   return {
     version,
@@ -1472,7 +1477,20 @@ export function buildExportJsonFromRows(params: {
   settings: ExportedSettingRow[];
   exportedAt: string;
 }): string {
-  const habitIds = new Set(params.habits.map((habit) => habit.id));
+  const habits = params.habits.map((habit) => {
+    const archiveHistory = repairArchiveTimeline(
+      captureLegacyArchiveDates(habit.archiveHistory),
+    );
+    if (archiveHistory === habit.archiveHistory) return habit;
+    const originalOpen = habit.archiveHistory.find((period) => period?.restoredAt === null);
+    const repairedOpen = archiveHistory.find((period) => period?.restoredAt === null);
+    const archivedAt =
+      originalOpen && repairedOpen && habit.archivedAt?.getTime() === originalOpen.archivedAt
+        ? new Date(repairedOpen.archivedAt)
+        : habit.archivedAt;
+    return { ...habit, archiveHistory, archivedAt };
+  });
+  const habitIds = new Set(habits.map((habit) => habit.id));
   const exportableSettings = removeOrphanedHabitDescriptionSettings(
     params.settings,
     habitIds,
@@ -1480,14 +1498,14 @@ export function buildExportJsonFromRows(params: {
   assertUniqueSettingKeys(exportableSettings);
   const completedSettings = ensureRequiredSettingsRows(exportableSettings);
   validateNormalizedImportRows({
-    habits: params.habits,
+    habits,
     dayRecords: params.dayRecords,
     notes: params.notes,
     settings: completedSettings,
   });
   const allSettings = prepareColorSettingsForTransfer(completedSettings);
   validateNormalizedImportRows({
-    habits: params.habits,
+    habits,
     dayRecords: params.dayRecords,
     notes: params.notes,
     settings: allSettings,
@@ -1497,7 +1515,7 @@ export function buildExportJsonFromRows(params: {
     throw new Error("Invalid exported_at");
   }
   const integrity = buildIntegrityFromRows({
-    habits: params.habits,
+    habits,
     day_records: params.dayRecords,
     notes: params.notes,
     settings: allSettings,
@@ -1506,7 +1524,7 @@ export function buildExportJsonFromRows(params: {
   const data: ExportData = {
     version: EXPORT_SCHEMA_VERSION,
     exported_at: exportedAt,
-    habits: params.habits,
+    habits,
     day_records: params.dayRecords,
     notes: params.notes,
     settings: allSettings,

@@ -5,10 +5,11 @@ import { format, subDays } from "date-fns";
 import {
   closeArchivePeriod,
   isDateInArchiveHistory,
+  isHabitTrackingActiveOnDate,
   normalizeArchiveHistory,
-  startArchivePeriod,
+  startHabitArchive,
 } from "../src/domain/habits/archive-periods";
-import { calculateStreakStats } from "../src/domain/habits/streak";
+import { calculateCurrentStreak, calculateStreakStats } from "../src/domain/habits/streak";
 import type { DayRecord, DayStatus } from "../src/types/habit";
 import { assignDisplayOrdersAroundArchivedSlots } from "../src/domain/habits/display-order";
 import { getArchiveActionGeometry } from "../src/features/archive/utils/action-geometry";
@@ -21,7 +22,7 @@ const firstArchive = timestamp(2026, 7, 10);
 const firstRestore = timestamp(2026, 7, 13);
 const secondArchive = timestamp(2026, 7, 20);
 
-let history = startArchivePeriod([], firstArchive);
+let history = startHabitArchive([], firstArchive).archiveHistory;
 assert.equal(isDateInArchiveHistory("2026-07-09", history), false);
 assert.equal(isDateInArchiveHistory("2026-07-10", history), true);
 assert.equal(isDateInArchiveHistory("2026-07-12", history), true);
@@ -30,10 +31,21 @@ history = closeArchivePeriod(history, firstRestore);
 assert.equal(isDateInArchiveHistory("2026-07-12", history), true);
 assert.equal(isDateInArchiveHistory("2026-07-13", history), false);
 
-history = startArchivePeriod(history, secondArchive);
+history = startHabitArchive(history, secondArchive).archiveHistory;
 assert.equal(history.length, 2);
 assert.equal(isDateInArchiveHistory("2026-07-19", history), false);
 assert.equal(isDateInArchiveHistory("2026-07-20", history), true);
+
+const clockArchive = startHabitArchive([], timestamp(2034, 5, 6));
+const clockRestored = closeArchivePeriod(
+  clockArchive.archiveHistory,
+  timestamp(2034, 5, 8),
+);
+const clockRolledBack = startHabitArchive(clockRestored, timestamp(2034, 5, 5));
+assert.equal(clockRolledBack.archivedAt, timestamp(2034, 5, 8));
+assert.equal(clockRolledBack.archiveHistory[1].archivedAt, clockRolledBack.archivedAt);
+assert.equal(clockRolledBack.archiveHistory[1].archivedDate, "2034-05-05");
+assert.equal(isDateInArchiveHistory("2034-05-05", clockRolledBack.archiveHistory), true);
 
 const immutableBoundaryHistory = normalizeArchiveHistory([
   {
@@ -85,6 +97,53 @@ const openPeriodStats = calculateStreakStats(
   [{ archivedAt: today.getTime(), restoredAt: null }],
 );
 assert.deepEqual(openPeriodStats, { current: 0, best: 2, total: 2 });
+
+const archiveDay = dateAtOffset(2);
+const restoreDay = dateAtOffset(0);
+const legacyPause = [{
+  archivedAt: subDays(today, 2).getTime(),
+  restoredAt: today.getTime(),
+}];
+const daily = { type: "daily" } as const;
+const historicalRecords = [
+  record(1, 4, "done"),
+  record(2, 3, "minimum"),
+  record(3, 2, "maximum"),
+  record(4, 1, "done"),
+  record(5, 0, "done"),
+];
+assert.deepEqual(
+  calculateStreakStats(historicalRecords, daily, dateAtOffset(4), legacyPause, undefined, restoreDay),
+  { current: 1, best: 3, total: 4 },
+  "an archived-day completion closes the old streak without admitting any interior pause records",
+);
+assert.equal(calculateCurrentStreak(historicalRecords, daily, dateAtOffset(4), legacyPause, undefined, restoreDay), 1);
+const openPause = [{ ...legacyPause[0], restoredAt: null }];
+assert.deepEqual(
+  calculateStreakStats(historicalRecords.slice(0, 3), daily, dateAtOffset(4), openPause, undefined, archiveDay),
+  { current: 0, best: 3, total: 3 },
+  "an open archive retains the last completion without keeping a live streak",
+);
+const restoredSameDay = [{ ...legacyPause[0], restoredAt: legacyPause[0].archivedAt }];
+assert.deepEqual(
+  calculateStreakStats(historicalRecords, daily, dateAtOffset(4), restoredSameDay, undefined, restoreDay),
+  { current: 5, best: 5, total: 5 },
+  "archive and restore on the same date do not introduce a pause",
+);
+assert.equal(
+  isHabitTrackingActiveOnDate({ startDate: dateAtOffset(4), archiveHistory: legacyPause }, archiveDay),
+  false,
+  "a retained mark does not make the archival date writable",
+);
+for (const status of ["skipped", "failure"] as const) {
+  const records = [...historicalRecords];
+  records[2] = { ...records[2], status };
+  assert.deepEqual(
+    calculateStreakStats(records, daily, dateAtOffset(4), legacyPause, undefined, restoreDay),
+    { current: 1, best: 2, total: 3 },
+    "non-completion statuses do not convert an archived day into a planned day",
+  );
+}
 
 const skippedDayStats = calculateStreakStats(
   [record(1, 2, "done"), record(2, 1, "skipped"), record(3, 0, "done")],
@@ -167,8 +226,8 @@ assert.match(
   migration,
   /REFERENCES `habits`\(`id`\) ON UPDATE no action ON DELETE cascade/g,
 );
-assert.match(store, /restoreHabits\(ids: number\[\]\)/);
-assert.match(store, /deleteHabits\(ids: number\[\]\)/);
+assert.match(store, /restoreHabits\(ids: number\[\], options\?: HabitMutationOptions\)/);
+assert.match(store, /deleteHabits\(ids: number\[\], options\?: HabitMutationOptions\)/);
 assert.match(habitPersistence, /assignDisplayOrdersAroundArchivedSlots/);
 assert.match(habitRepository, /ORDER BY display_order ASC, id ASC/);
 assert.match(detail, /visible=\{isArchived \|\| habit\.descriptionVisible\}/);
@@ -358,10 +417,10 @@ assert.match(
 );
 
 const restoreStoreFlow = store.slice(
-  store.indexOf("async restoreHabits(ids)"),
+  store.indexOf("async restoreHabits("),
   store.indexOf(
     "async deleteHabit(id)",
-    store.indexOf("async restoreHabits(ids)"),
+    store.indexOf("async restoreHabits("),
   ),
 );
 const restoreOptimisticIndex = restoreStoreFlow.indexOf(
@@ -383,8 +442,8 @@ assert.match(
 );
 
 const deleteStoreFlow = store.slice(
-  store.indexOf("async deleteHabits(ids)"),
-  store.indexOf("async markDay(", store.indexOf("async deleteHabits(ids)")),
+  store.indexOf("async deleteHabits("),
+  store.indexOf("async markDay(", store.indexOf("async deleteHabits(")),
 );
 const deleteOptimisticIndex = deleteStoreFlow.indexOf("set((state) => {");
 const deletePersistenceIndex = deleteStoreFlow.indexOf(

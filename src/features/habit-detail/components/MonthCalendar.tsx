@@ -31,7 +31,7 @@ import type {
   ScheduleHistoryEntry,
 } from "@/types/habit";
 import { getWeekdayLabels } from "@/utils/date";
-import { isDateInArchiveHistory } from "@/domain/habits/archive-periods";
+import { getArchiveDay, hasCompletionOnArchiveDay } from "@/domain/habits/archive-periods";
 import {
   createHabitScheduleMatcher,
   getEarliestScheduleStartDate,
@@ -82,7 +82,7 @@ interface CalendarDayCellProps {
   dateStr: string;
   dayNumber: number;
   status: DayStatus | null;
-  isArchivedPeriod: boolean;
+  showArchiveColor: boolean;
   isBeforeStart: boolean;
   isFutureDay: boolean;
   isTodayDay: boolean;
@@ -102,7 +102,7 @@ const CalendarDayCell = React.memo(function CalendarDayCell({
   dateStr,
   dayNumber,
   status,
-  isArchivedPeriod,
+  showArchiveColor,
   isBeforeStart,
   isFutureDay,
   isTodayDay,
@@ -121,7 +121,7 @@ const CalendarDayCell = React.memo(function CalendarDayCell({
   const statusBgColor =
     isBeforeStart || isFutureDay
       ? "transparent"
-      : getDayCellColor(status, isArchivedPeriod, isDark);
+      : getDayCellColor(status, showArchiveColor, isDark);
   const useNeutralCell = statusBgColor === "transparent";
   const showTodayBorder = isTodayDay && useNeutralCell;
   return (
@@ -355,15 +355,14 @@ export const MonthCalendar = React.memo(function MonthCalendar({
         {monthModel.days.map((day) => {
           const dateStr = day.dateString;
           const data = dataMap.get(dateStr);
+          const status = data?.status ?? null;
           const isBeforeStart = dateStr < habitStartDate;
           const isFutureDay = dateStr > todayDate;
           const isTodayDay = dateStr === todayDate;
-          const isArchivedPeriod = isDateInArchiveHistory(
-            dateStr,
-            archiveHistory,
-          );
+          const archiveDay = getArchiveDay(dateStr, archiveHistory);
+          const isArchivedPeriod = archiveDay !== "active";
           const isScheduled = isScheduledForDate(dateStr);
-          const hasExistingStatus = data?.status != null;
+          const hasExistingStatus = status != null;
           const isReadOnlyDay = isHabitArchived || isArchivedPeriod;
           const isInteractionDisabled =
             isBeforeStart ||
@@ -375,8 +374,8 @@ export const MonthCalendar = React.memo(function MonthCalendar({
               key={`day-${day.dayNumber}`}
               dateStr={dateStr}
               dayNumber={day.dayNumber}
-              status={data?.status ?? null}
-              isArchivedPeriod={isArchivedPeriod}
+              status={status}
+              showArchiveColor={isArchivedPeriod && !hasCompletionOnArchiveDay(archiveDay, status)}
               isBeforeStart={isBeforeStart}
               isFutureDay={isFutureDay}
               isTodayDay={isTodayDay}

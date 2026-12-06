@@ -2,7 +2,7 @@
   "expo": {
     "name": "Cherishfire",
     "slug": "cherishfire",
-    "version": "1.5.128",
+    "version": "1.5.130",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -15,7 +15,7 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.cherishfire.app",
-      "buildNumber": "212"
+      "buildNumber": "214"
     },
     "android": {
       "allowBackup": false,
@@ -25,7 +25,7 @@
       },
       "softwareKeyboardLayoutMode": "resize",
       "package": "com.cherishfire.app",
-      "versionCode": 212,
+      "versionCode": 214,
       "permissions": ["android.permission.POST_NOTIFICATIONS"],
       "blockedPermissions": [
         "android.permission.FOREGROUND_SERVICE",
@@ -39,6 +39,17 @@
     "plugins": [
       "expo-router",
       "./plugins/with-transparent-navigation-bar",
+      "./plugins/with-android-launcher-splash",
+      [
+        "expo-splash-screen",
+        {
+          "android": {
+            "image": "./assets/splash-icon.png",
+            "resizeMode": "contain",
+            "backgroundColor": "#121212"
+          }
+        }
+      ],
       "expo-localization",
       "expo-sqlite",
       [

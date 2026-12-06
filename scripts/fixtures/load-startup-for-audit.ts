@@ -688,7 +688,7 @@ export interface AppContentAuditRoute {
 }
 
 export interface AppContentAuditEvent {
-  readonly type: "presentation" | "select-date" | "replace";
+  readonly type: "presentation" | "select-date" | "dismiss-to";
   readonly values: readonly unknown[];
 }
 
@@ -712,7 +712,7 @@ interface AppContentAuditController {
   subscriptions: number;
   unsubscriptions: number;
   readonly events: AppContentAuditEvent[];
-  readonly router: { replace(path: string): void };
+  readonly router: { dismissTo(path: string): void };
   readonly navigationRef: {
     isReady(): boolean;
     getRootState(): AppContentAuditRouteState | undefined;
@@ -811,8 +811,8 @@ function createAppContentAuditController(): AppContentAuditController {
     unsubscriptions: 0,
     events: [],
     router: {
-      replace(path) {
-        controller.events.push({ type: "replace", values: [path] });
+      dismissTo(path) {
+        controller.events.push({ type: "dismiss-to", values: [path] });
       },
     },
     navigationRef: {

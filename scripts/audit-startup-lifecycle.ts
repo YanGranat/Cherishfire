@@ -315,12 +315,12 @@ function statisticsOverHomeRouteState(): AppContentAuditRouteState {
   ]);
 }
 
-function expectedNotificationEvents(replace: boolean): AppContentAuditEvent[] {
+function expectedNotificationEvents(dismissToHome: boolean): AppContentAuditEvent[] {
   const events: AppContentAuditEvent[] = [
     { type: "presentation", values: ["2031-04-05"] },
     { type: "select-date", values: ["2031-04-05"] },
   ];
-  if (replace) events.push({ type: "replace", values: ["/"] });
+  if (dismissToHome) events.push({ type: "dismiss-to", values: ["/"] });
   return events;
 }
 

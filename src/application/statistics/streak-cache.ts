@@ -1,11 +1,5 @@
-import type {
-  ArchivePeriod,
-  DayRecord,
-  Habit,
-  ScheduleHistoryEntry,
-} from "@/types/habit";
-import { areRepeatSchedulesEqual } from "@/types/habit";
-import { calculateStreakStats } from "@/domain/habits/streak";
+import type { DayRecord, Habit } from "@/types/habit";
+import { calculateStreakStats, haveSameStreakInputs } from "@/domain/habits/streak";
 
 export type CachedStreakStats = ReturnType<typeof calculateStreakStats>;
 
@@ -16,58 +10,18 @@ interface StreakCacheEntry {
   stats: CachedStreakStats;
 }
 
-export const MAX_STREAK_CACHE_ENTRIES = 64;
-const streakCache = new Map<string, StreakCacheEntry>();
+export const DEFAULT_STREAK_CACHE_CAPACITY = 64;
+let capacity = DEFAULT_STREAK_CACHE_CAPACITY;
+const streakCache = new Map<number, StreakCacheEntry>();
 
-function archiveHistoriesEqual(
-  left: readonly ArchivePeriod[],
-  right: readonly ArchivePeriod[],
-): boolean {
-  if (left === right) return true;
-  if (left.length !== right.length) return false;
-  return left.every((entry, index) => {
-    const other = right[index];
-    return (
-      entry.archivedAt === other.archivedAt &&
-      entry.restoredAt === other.restoredAt &&
-      entry.archivedDate === other.archivedDate &&
-      entry.restoredDate === other.restoredDate
-    );
-  });
-}
-
-function scheduleHistoriesEqual(
-  left: readonly ScheduleHistoryEntry[] | undefined,
-  right: readonly ScheduleHistoryEntry[] | undefined,
-): boolean {
-  if (left === right) return true;
-  const leftEntries = left ?? [];
-  const rightEntries = right ?? [];
-  if (leftEntries.length !== rightEntries.length) return false;
-  return leftEntries.every((entry, index) => {
-    const other = rightEntries[index];
-    return (
-      entry.effectiveFrom === other.effectiveFrom &&
-      entry.startDate === other.startDate &&
-      areRepeatSchedulesEqual(entry.repeatSchedule, other.repeatSchedule)
-    );
-  });
-}
-
-function recordsHaveSameStreakInputs(
-  left: readonly DayRecord[],
-  right: readonly DayRecord[],
-): boolean {
-  if (left === right) return true;
-  if (left.length !== right.length) return false;
-  return left.every((record, index) => {
-    const other = right[index];
-    return (
-      record.habitId === other.habitId &&
-      record.date === other.date &&
-      record.status === other.status
-    );
-  });
+export function retainStreakStatsForHabits(habits: readonly Habit[]): void {
+  const liveIds = new Set(habits.map((habit) => habit.id));
+  // Retain at most one prepared day per live habit. The default bound also
+  // covers direct detail visits before statistics has established a source.
+  capacity = Math.max(DEFAULT_STREAK_CACHE_CAPACITY, liveIds.size);
+  for (const id of streakCache.keys()) {
+    if (!liveIds.has(id)) streakCache.delete(id);
+  }
 }
 
 function entryMatches(
@@ -78,20 +32,8 @@ function entryMatches(
 ): boolean {
   return (
     entry.evaluationDate === evaluationDate &&
-    entry.habit.id === habit.id &&
-    entry.habit.startDate === habit.startDate &&
-    areRepeatSchedulesEqual(entry.habit.repeatSchedule, habit.repeatSchedule) &&
-    archiveHistoriesEqual(entry.habit.archiveHistory, habit.archiveHistory) &&
-    scheduleHistoriesEqual(
-      entry.habit.scheduleHistory,
-      habit.scheduleHistory,
-    ) &&
-    recordsHaveSameStreakInputs(entry.records, records)
+    haveSameStreakInputs(entry.habit, habit, entry.records, records)
   );
-}
-
-function cacheKey(habitId: number, evaluationDate: string): string {
-  return `${habitId}:${evaluationDate}`;
 }
 
 /** Pure render-safe lookup. A miss never calculates or mutates cache state. */
@@ -100,7 +42,7 @@ export function peekStreakStats(
   records: readonly DayRecord[],
   evaluationDate: string,
 ): CachedStreakStats | null {
-  const entry = streakCache.get(cacheKey(habit.id, evaluationDate));
+  const entry = streakCache.get(habit.id);
   return entry && entryMatches(entry, habit, records, evaluationDate)
     ? entry.stats
     : null;
@@ -112,7 +54,7 @@ export function prepareStreakStats(
   records: readonly DayRecord[],
   evaluationDate: string,
 ): { stats: CachedStreakStats; cacheHit: boolean } {
-  const key = cacheKey(habit.id, evaluationDate);
+  const key = habit.id;
   const existing = streakCache.get(key);
   if (existing && entryMatches(existing, habit, records, evaluationDate)) {
     streakCache.delete(key);
@@ -121,7 +63,7 @@ export function prepareStreakStats(
   }
 
   const stats = calculateStreakStats(
-    [...records],
+    records,
     habit.repeatSchedule,
     habit.startDate,
     habit.archiveHistory,
@@ -138,10 +80,10 @@ export function rememberStreakStats(
   evaluationDate: string,
   stats: CachedStreakStats,
 ): void {
-  const key = cacheKey(habit.id, evaluationDate);
+  const key = habit.id;
   streakCache.delete(key);
   streakCache.set(key, { habit, records, evaluationDate, stats });
-  while (streakCache.size > MAX_STREAK_CACHE_ENTRIES) {
+  while (streakCache.size > capacity) {
     const oldestKey = streakCache.keys().next().value;
     if (oldestKey == null) break;
     streakCache.delete(oldestKey);
@@ -150,6 +92,7 @@ export function rememberStreakStats(
 
 export function resetStreakCacheForAudit(): void {
   streakCache.clear();
+  capacity = DEFAULT_STREAK_CACHE_CAPACITY;
 }
 
 export function getStreakCacheSizeForAudit(): number {

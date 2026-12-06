@@ -16,6 +16,8 @@ export interface ReminderDayRecordRow {
 export interface ReminderDayRecordReadPort {
   readByHabitIds(
     habitIds: readonly number[],
+    startDate: string,
+    endDate: string,
   ): Promise<readonly ReminderDayRecordRow[]>;
 }
 
@@ -30,6 +32,8 @@ export interface ScheduledHabitReminder {
   readonly habitId: number;
   /** `null` identifies a schedule created before exact reconciliation. */
   readonly scheduleKey: string | null;
+  /** The request exists in the native ledger, but its alarm may have been lost. */
+  readonly alarmNeedsRecovery?: boolean;
 }
 
 export type ReminderPermissionStatus =
@@ -58,7 +62,12 @@ export interface ReminderNotificationPort {
   getHabitReminderScheduleKey(input: ReminderNativeScheduleInput): string;
   listScheduledHabitReminders(): Promise<Map<number, ScheduledHabitReminder[]>>;
   cancelScheduledReminder(identifier: string): Promise<void>;
-  scheduleHabitReminder(input: ReminderNativeScheduleInput): Promise<void>;
+  scheduleHabitReminder(
+    input: ReminderNativeScheduleInput,
+    existingIdentifier?: string,
+  ): Promise<void>;
+  /** Mark recovery complete only after reconciling the entire native plan. */
+  markAlarmsReconciled?(): Promise<void>;
   subscribeToResponses(onOpenMainScreen: () => void): () => void;
 }
 

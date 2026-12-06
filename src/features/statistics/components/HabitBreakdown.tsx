@@ -13,16 +13,12 @@ import {
 } from "@/components/ScreenPreferencesBoundary";
 import { sizes } from "@/theme/tokens";
 import { useNavigationIntentGate } from "@/hooks/useNavigationIntentGate";
-interface HabitBreakdownRow {
-  habitId: number;
-  name: string;
-  completionRate: number;
-  currentStreak: number;
-}
+import { formatCompletedPercentage } from "@/domain/statistics/period-progress";
+import type { StatisticsHabitBreakdownRow } from "@/application/statistics/statistics-session";
 interface HabitBreakdownProps {
-  habits: HabitBreakdownRow[];
+  habits: readonly StatisticsHabitBreakdownRow[];
 }
-interface HabitBreakdownItemProps extends HabitBreakdownRow {
+interface HabitBreakdownItemProps extends StatisticsHabitBreakdownRow {
   accent: string;
   accentSoft: string;
   progressTrackColor: string;
@@ -60,7 +56,7 @@ const HabitBreakdownItem = React.memo(function HabitBreakdownItem({
             style={{ backgroundColor: accentSoft }}
           >
             <Text className="text-sm font-semibold" style={{ color: accent }}>
-              {completionRate}%
+              {completionRate == null ? "—" : `${formatCompletedPercentage(completionRate)}%`}
             </Text>
           </View>
           <View className="ml-sm flex-row items-center">
@@ -82,19 +78,21 @@ const HabitBreakdownItem = React.memo(function HabitBreakdownItem({
           backgroundColor: progressTrackColor,
         }}
       >
-        <View
-          style={{
-            height: "100%",
-            width: `${completionRate}%`,
-            backgroundColor: accent,
-            borderRadius: (sizes.progressBarHeight + 1) / 2,
-          }}
-        />
+        {completionRate != null && (
+          <View
+            style={{
+              height: "100%",
+              width: `${completionRate}%`,
+              backgroundColor: accent,
+              borderRadius: (sizes.progressBarHeight + 1) / 2,
+            }}
+          />
+        )}
       </View>
     </Pressable>
   );
 });
-// Habits are sorted by completion rate descending.
+// Habits are sorted by completion rate descending, with unavailable rates last.
 // Each row: name (left), completion % (right), streak (far right), progress bar below name.
 // Tap -> navigate to habit detail.
 // Streak is evaluated at the end of a past period and at today for the current

@@ -7,7 +7,7 @@ import { runtimeDb } from "@/db/runtime";
 const REMINDER_QUERY_HABIT_CHUNK_SIZE = 800;
 
 export const sqliteReminderDayRecordRepository: ReminderDayRecordReadPort = {
-  async readByHabitIds(habitIds) {
+  async readByHabitIds(habitIds, startDate, endDate) {
     if (habitIds.length === 0) return [];
 
     const rows: ReminderDayRecordRow[] = [];
@@ -21,14 +21,13 @@ export const sqliteReminderDayRecordRepository: ReminderDayRecordReadPort = {
         index + REMINDER_QUERY_HABIT_CHUNK_SIZE,
       );
       const placeholders = chunk.map(() => "?").join(", ");
-      rows.push(
-        ...(await runtimeDb.getAll<ReminderDayRecordRow>(
-          `SELECT habit_id AS habitId, date, status
+      const records = await runtimeDb.getAll<ReminderDayRecordRow>(
+        `SELECT habit_id AS habitId, date, status
            FROM day_records
-           WHERE habit_id IN (${placeholders})`,
-          [...chunk],
-        )),
+           WHERE habit_id IN (${placeholders}) AND date BETWEEN ? AND ?`,
+        [...chunk, startDate, endDate],
       );
+      for (const record of records) rows.push(record);
     }
 
     return rows;

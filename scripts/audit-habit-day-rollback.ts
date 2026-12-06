@@ -278,7 +278,7 @@ function sourceOptionsFromArguments(): HabitStoreAuditSourceOptions {
   if (mutation === "drop-unmark-success-read-fence") {
     return {
       transform(source) {
-        const start = source.indexOf("async unmarkDay(habitId, date)");
+        const start = source.indexOf("async unmarkDay(");
         const end = source.indexOf("resetInMemoryCaches()", start);
         assert.ok(start >= 0 && end > start, "unmark function must exist");
         const unmark = source.slice(start, end);
@@ -305,6 +305,29 @@ function load(
 }
 
 const scenarios: Scenario[] = [
+  {
+    name: "screen-owned failure does not clear an unrelated unhandled error",
+    async run() {
+      const firstHabit = habit(1, "Daily walk");
+      const { storeModule, persistence } = load(
+        dataset([firstHabit], [record(101, firstHabit.id, "done")]),
+      );
+      await hydrateStore(storeModule);
+      const store = storeModule.useHabitStore;
+      store.setState({ error: "Earlier operation failed", errorRevision: 44 });
+      let sourceFocused = true;
+      const options = { shouldPublishError: () => !sourceFocused };
+      persistence.failNextMark();
+      assert.equal(await store.getState().markDay(firstHabit.id, TEST_DATE, "failure", undefined, options), false);
+      assert.equal(store.getState().error, "Earlier operation failed");
+      assert.equal(store.getState().errorRevision, 44);
+      assertVisibleOwners(storeModule, new Map([[firstHabit.id, "done"]]));
+      sourceFocused = false;
+      persistence.failNextMark();
+      assert.equal(await store.getState().markDay(firstHabit.id, TEST_DATE, "failure", undefined, options), false);
+      assert.match(store.getState().error ?? "", /Injected mark persistence failure/);
+    },
+  },
   {
     name: "mark failure restores every visible record owner",
     async run() {

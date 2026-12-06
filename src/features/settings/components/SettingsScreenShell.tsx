@@ -1,9 +1,9 @@
 import React, { type ComponentProps } from "react";
-import { useRouter } from "expo-router";
 import { Header } from "@/components/layout/Header";
 import { ScreenWrapper } from "@/components/layout/ScreenWrapper";
 import { useVisualEffectiveMode } from "@/components/ScreenPreferencesBoundary";
 import { settingsScreenBackgrounds } from "@/theme/colors";
+import { useScreenBack } from "@/hooks/useScreenBack";
 interface SettingsScreenShellProps {
   title: string;
   rightActions?: ComponentProps<typeof Header>["rightActions"];
@@ -18,7 +18,7 @@ export function SettingsScreenShell({
   scrollableBody = true,
   children,
 }: SettingsScreenShellProps) {
-  const router = useRouter();
+  const handleBack = useScreenBack();
   const backgroundColor = settingsScreenBackgrounds[useVisualEffectiveMode()];
   return (
     <ScreenWrapper padBottom={false} backgroundColor={backgroundColor}>
@@ -26,9 +26,7 @@ export function SettingsScreenShell({
         backgroundColor={backgroundColor}
         title={title}
         showBack
-        onBack={() => {
-          router.back();
-        }}
+        onBack={handleBack}
         centerTitle
         rightActions={rightActions}
       />

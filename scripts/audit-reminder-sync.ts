@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import type { Habit } from "../src/types/habit";
 import { DeferredReminderWorkCoordinator } from "../src/application/reminders/deferred-reminder-work-coordinator";
@@ -9,6 +10,7 @@ import {
   type ReminderService,
 } from "../src/application/reminders/reminder-service";
 import type {
+  ReminderDayRecordReadPort,
   ReminderDeferredWorkHandle,
   ReminderNotificationPort,
   ReminderPermissionStatus,
@@ -1589,6 +1591,17 @@ async function auditReminderSameDayCapacity(): Promise<void> {
   assert.equal(ios.scheduledListReadCount, settledReads, "a refilled plan must stay idle until its next trigger");
   assert.equal(ios.permissionRequestCount, 0);
 
+  const dense = createReminderServiceHarness({
+    preserveScheduledState: true,
+    pendingReminderLimit: ANDROID_PENDING_REMINDER_LIMIT,
+  });
+  dense.service.scheduleHabitRemindersSync([makeHabit({
+    reminderTime: JSON.stringify(Array.from({ length: 10 }, (_, index) => `${index + 10}:00`)),
+  })]);
+  await runDeferredReminderServiceWork(dense.service);
+  assert.equal(dense.pendingSchedules().length, 310, "a single Android habit may use the remaining global capacity across the horizon");
+  assert.equal(Math.max(...dense.pendingSchedules().map(epoch)), new Date(2026, 8, 28, 19).getTime());
+
   const times = Array.from({ length: 65 }, (_, index) => `${String(8 + Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}`);
   const android = createReminderServiceHarness({ preserveScheduledState: true });
   android.service.scheduleHabitRemindersSync([makeHabit({ reminderTime: JSON.stringify(times) })]);
@@ -1619,6 +1632,18 @@ async function auditReminderSameDayCapacity(): Promise<void> {
   await partial.service.refreshReminderNotificationTimezone();
   assert.equal(partial.pendingSchedules().filter((request) => epoch(request) === date(18).getTime()).length, 33);
   assert.equal(partial.pendingSchedules().length, 64);
+
+  const regular = createReminderServiceHarness({ preserveScheduledState: true, pendingReminderLimit: ANDROID_PENDING_REMINDER_LIMIT });
+  regular.service.scheduleHabitRemindersSync([reminderHabit]);
+  await runDeferredReminderServiceWork(regular.service);
+  const late = regular.pendingSchedules().find((reminder) => epoch(reminder) === date(8).getTime())!;
+  regular.setNow(date(9));
+  regular.service.scheduleHabitRemindersSync([reminderHabit, makeHabit({ id: 2 })]);
+  await runDeferredReminderServiceWork(regular.service);
+  assert.ok(regular.pendingSchedules().some((reminder) => reminder.identifier === late.identifier), "unrelated plan changes must preserve an inexact alarm still pending today");
+  regular.setNow(new Date(2026, 7, 30, 9));
+  await regular.service.refreshReminderNotificationTimezone();
+  assert.ok(!regular.pendingSchedules().some((reminder) => reminder.identifier === late.identifier), "the next day's plan must not keep a stale previous-day alarm");
 
   const failed = createReminderServiceHarness({ preserveScheduledState: true, pendingReminderLimit: IOS_PENDING_REMINDER_LIMIT });
   failed.service.scheduleHabitRemindersSync(habits);
@@ -1938,7 +1963,7 @@ function createFakeNativeNotificationsModule(options?: {
   readonly onListenerRemoved?: () => void;
 }): ReminderNotificationsNativeModule {
   return {
-    AndroidImportance: { HIGH: 4 },
+    AndroidImportance: { HIGH: 4, NONE: 2 },
     AndroidNotificationVisibility: { PUBLIC: 1 },
     IosAuthorizationStatus: { PROVISIONAL: 2 },
     SchedulableTriggerInputTypes: { DATE: "date" },
@@ -2788,6 +2813,15 @@ async function auditReminderPermissionStatus(): Promise<void> {
     native.getPermissionsAsync = async () => ({ granted: expected === "granted", status: expected });
     assert.equal(await adapter.readPermissionStatus(), expected);
   }
+  let channelImportance: number | undefined = native.AndroidImportance.NONE;
+  native.getNotificationChannelAsync = async (identifier) => {
+    assert.equal(identifier, "habit-reminders");
+    return channelImportance == null ? null : { importance: channelImportance };
+  };
+  assert.equal(await adapter.readPermissionStatus(), "denied", "a blocked reminder channel has its own presentation state");
+  assert.equal(await adapter.hasPermission(), true, "the channel setting must not alter the app-level scheduling permission");
+  channelImportance = undefined;
+  assert.equal(await adapter.readPermissionStatus(), "granted", "a channel not created yet is not blocked");
   native.getPermissionsAsync = async () => { throw new Error("Native permission unavailable"); };
   await assert.rejects(adapter.readPermissionStatus(), /Native permission unavailable/);
   assert.equal(permissionRequests, 0);
@@ -2996,6 +3030,218 @@ async function auditReminderSchedulingJournal(): Promise<void> {
     async writeAsStringAsync() {},
   }));
   await assert.rejects(unavailable.read(), /storage is unavailable/);
+}
+
+async function auditAlarmRecoveryAfterProcessRestart(): Promise<void> {
+  type Request = Parameters<ReminderNotificationsNativeModule["scheduleNotificationAsync"]>[0];
+  const native = createFakeNativeNotificationsModule();
+  const requests = new Map<string, Request>();
+  const alarms = new Set<string>();
+  const replays: string[] = [];
+  const cancelled: string[] = [];
+  let markerPresent = false;
+  let markerReads = 0;
+  let markerWrites = 0;
+  let unknownIdentifierUses = 0;
+  let issuedIdentifier = 0;
+  let grant = true;
+  let failReplay = false;
+  let now = new Date(2031, 4, 20, 7);
+  const habit = makeHabit({ reminderTime: '["08:00","18:00"]' });
+  const orphan = makeHabit({ id: 8 });
+  let records: { habitId: number; date: string; status: string }[] = [];
+  const persistedJournal = createAdapterSchedulingDependencies();
+  native.getAllScheduledNotificationsAsync = async () => [
+    { identifier: "other-notification", content: { data: { kind: "other" } } },
+    ...requests.values(),
+  ];
+  native.getPermissionsAsync = async () => ({ granted: grant });
+  native.scheduleNotificationAsync = async (request) => {
+    if (requests.has(request.identifier)) {
+      replays.push(request.identifier);
+      if (failReplay) throw new Error("Cannot restore alarm");
+    }
+    if (!request.identifier.startsWith("reminder-")) unknownIdentifierUses += 1;
+    assert.ok(request.trigger.date.getTime() > now.getTime(), "recovery must never schedule an elapsed alarm again");
+    requests.set(request.identifier, request);
+    alarms.add(request.identifier);
+    return request.identifier;
+  };
+  native.cancelScheduledNotificationAsync = async (identifier) => {
+    cancelled.push(identifier);
+    requests.delete(identifier);
+    alarms.delete(identifier);
+  };
+  const restart = () => {
+    const notifications = createReminderNotificationAdapter({
+      ...persistedJournal,
+      platform: "android",
+      loadModule: async () => native,
+      createNotificationIdentifier: () => `reminder-${++issuedIdentifier}`,
+      alarmMarker: {
+        async isPresent() {
+          markerReads += 1;
+          return markerPresent;
+        },
+        async markPresent() {
+          assert.equal(alarms.size, requests.size, "the marker must not be armed before the full plan is admitted");
+          markerWrites += 1;
+          markerPresent = true;
+        },
+      },
+      copy: { channelName: () => "Reminders", notificationTitle: () => "Reminder", notificationBody: (name) => name },
+    });
+    return createReminderService({
+      snapshot: { async readSnapshot() { return { habits: [habit], notificationsEnabled: true }; } },
+      dayRecords: { async readByHabitIds() { return records; } },
+      notifications,
+      workScheduling: {
+        scheduleAfterUiSettles: createManualUiScheduler().schedule,
+        isAppActive: () => true,
+        async yieldToUi() {},
+      },
+      clock: { now: () => now, timezoneSignature: () => "local-zone" },
+    });
+  };
+  const synchronize = async (service: ReminderService, habits = [habit]) => {
+    service.scheduleHabitRemindersSync(habits);
+    await runDeferredReminderServiceWork(service);
+  };
+
+  const initial = restart();
+  await initial.warmupHabitReminders();
+  assert.equal(markerReads, 0, "native alarm recovery must not participate in startup warmup");
+  await synchronize(initial, [habit, orphan]);
+  assert.equal(markerWrites, 1);
+  assert.ok(requests.size > 60);
+  assert.deepEqual(replays, []);
+
+  await synchronize(restart(), [habit, orphan]);
+  assert.equal(markerReads, 2, "normal process eviction must check the marker once");
+  assert.equal(markerWrites, 1);
+  assert.deepEqual(replays, [], "ordinary process relaunch must not rewrite any alarm");
+
+  alarms.clear();
+  markerPresent = false;
+  now = new Date(2031, 4, 20, 9);
+  const oldRequests = [...requests.values()];
+  const obsolete = oldRequests.filter((request) =>
+    request.content.data.habitId === orphan.id ||
+    request.trigger.date.getTime() <= now.getTime(),
+  ).map((request) => request.identifier);
+  const expected = oldRequests.filter((request) => !obsolete.includes(request.identifier))
+    .map((request) => request.identifier);
+  grant = false;
+  const process = restart();
+  await synchronize(process);
+  assert.deepEqual([...alarms], []);
+  assert.equal(markerWrites, 1, "denial must not acknowledge recovery");
+  assert.deepEqual(new Set(cancelled), new Set(obsolete), "obsolete requests are removed even with permission denied");
+
+  grant = true;
+  await process.refreshReminderNotificationTimezone();
+  assert.equal(markerReads, 3);
+  assert.equal(markerWrites, 2, "complete replay must acknowledge the restored alarms");
+  assert.deepEqual(new Set(replays), new Set(expected), "future matching alarms must be restored with their existing identifiers");
+  assert.deepEqual(new Set(alarms), new Set(expected));
+  assert.equal(issuedIdentifier, oldRequests.length);
+  assert.equal(unknownIdentifierUses, 0);
+
+  alarms.clear();
+  markerPresent = false;
+  replays.length = 0;
+  failReplay = true;
+  const interrupted = restart();
+  await synchronize(interrupted);
+  assert.equal(markerWrites, 2, "a failed replay must leave the plan unacknowledged");
+  assert.ok(replays.length > 0);
+  failReplay = false;
+  records = [{ habitId: habit.id, date: "2031-05-20", status: "done" }];
+  await interrupted.refreshReminderNotificationTimezone();
+  assert.equal(markerWrites, 3);
+  assert.deepEqual(new Set(alarms), new Set(requests.keys()));
+  assert.ok([...requests.values()].every((request) => request.content.data.date > "2031-05-20"), "retry must respect records committed after the failed attempt");
+}
+
+async function auditReminderRecordQueryWindow(): Promise<void> {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`CREATE TABLE day_records (
+      habit_id INTEGER NOT NULL,
+      date TEXT NOT NULL,
+      status TEXT NOT NULL,
+      PRIMARY KEY (habit_id, date)
+    )`);
+    const insert = db.prepare("INSERT INTO day_records VALUES (?, ?, ?)");
+    insert.run(1, "2032-02-15", "done");
+    insert.run(1, "2032-03-04", "minimum");
+    insert.run(1, "2032-04-10", "skipped");
+    insert.run(900, "2032-03-04", "done");
+    insert.run(901, "2032-03-04", "done");
+    const queries: [string, (number | string)[]][] = [];
+    const readByHabitIds = loadSourceCallableForAudit<ReminderDayRecordReadPort["readByHabitIds"]>(
+      reminderRepositorySource, "readByHabitIds", {
+        REMINDER_QUERY_HABIT_CHUNK_SIZE: 800,
+        runtimeDb: {
+          async getAll(sql: string, params: (number | string)[]) {
+            queries.push([sql, params]);
+            return db.prepare(sql).all(...params);
+          },
+        },
+      },
+    );
+    const selected = await readByHabitIds(
+      [...Array.from({ length: 800 }, (_, index) => index + 1), 900],
+      "2032-03-04",
+      "2032-04-10",
+    );
+    assert.equal(queries.length, 2, "the bounds must apply to every SQL chunk");
+    assert.deepEqual(Array.from(selected, ({ habitId, date }) => [habitId, date]), [
+      [1, "2032-03-04"],
+      [1, "2032-04-10"],
+      [900, "2032-03-04"],
+    ]);
+
+    const now = new Date(2032, 2, 10, 7);
+    const habit = makeHabit({
+      startDate: "2032-01-01",
+      repeatSchedule: { type: "daily" },
+      scheduleHistory: [
+        { effectiveFrom: "2032-01-01", startDate: "2032-01-01", repeatSchedule: { type: "interval", every: 32, fromCompletion: true } },
+        { effectiveFrom: "2032-04-01", startDate: "2032-04-01", repeatSchedule: { type: "daily" } },
+      ],
+    });
+    const native = createFakeNativeNotificationsModule();
+    const scheduled: Date[] = [];
+    native.getPermissionsAsync = async () => ({ granted: true });
+    native.scheduleNotificationAsync = async (request) => {
+      scheduled.push(request.trigger.date);
+      return request.identifier;
+    };
+    const service = createReminderService({
+      snapshot: { async readSnapshot() { return { habits: [habit], notificationsEnabled: true }; } },
+      dayRecords: { readByHabitIds },
+      notifications: createReminderNotificationAdapter({
+        ...createAdapterSchedulingDependencies(),
+        platform: "android",
+        loadModule: async () => native,
+        copy: { channelName: () => "Reminders", notificationTitle: () => "Reminder", notificationBody: (name) => name },
+      }),
+      workScheduling: {
+        scheduleAfterUiSettles: createManualUiScheduler().schedule,
+        isAppActive: () => true,
+        async yieldToUi() {},
+      },
+      clock: { now: () => now, timezoneSignature: () => "local-zone" },
+    });
+    service.scheduleHabitRemindersSync([habit]);
+    await runDeferredReminderServiceWork(service);
+    assert.deepEqual(Array.from(queries.at(-1)![1]), [1, "2032-02-07", "2032-04-09"]);
+    assert.equal(scheduled.at(0)?.getTime(), new Date(2032, 3, 1, 8).getTime(), "records in the preceding schedule version must still affect the current plan");
+    assert.equal(scheduled.length, 9);
+  } finally {
+    db.close();
+  }
 }
 
 async function auditDeferredReminderCoordinator(): Promise<void> {
@@ -3438,7 +3684,7 @@ assert.match(
 );
 assert.match(
   recordSyncSection,
-  /loadReminderRecordsByHabit\(\s*changedHabits,?\s*\)/,
+  /loadReminderRecordsByHabit\(\s*changedHabits,\s*now,?\s*\)/,
   "one coalesced record batch must load all affected habit records together",
 );
 assert.equal(
@@ -3565,7 +3811,7 @@ assert.doesNotMatch(
 );
 assert.match(
   reminderServiceSource,
-  /const now = this\.dependencies\.clock\.now\(\)[\s\S]{0,800}buildUpcomingReminderDates\([\s\S]{0,180}\bnow\b/,
+  /const now = this\.dependencies\.clock\.now\(\)[\s\S]{0,800}planHabitReminderDates\([\s\S]{0,180}\bnow\b/,
   "the application service must pass an injected instant to domain scheduling",
 );
 assert.doesNotMatch(
@@ -3665,6 +3911,8 @@ void Promise.race([
     await auditReminderAdmissionOwnership();
     await auditNotificationAdapterBehavior();
     await auditReminderSchedulingJournal();
+    await auditAlarmRecoveryAfterProcessRestart();
+    await auditReminderRecordQueryWindow();
     await auditReminderPermissionStatus();
     await auditAndroidReminderWorkAdmission();
     console.log("Reminder sync audit passed.");

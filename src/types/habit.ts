@@ -42,6 +42,10 @@ export interface ScheduleHistoryEntry {
 
 export type DayStatus = "done" | "minimum" | "maximum" | "skipped" | "failure";
 
+export function isCompletedDayStatus(status: DayStatus | null | undefined): boolean {
+  return status === "done" || status === "minimum" || status === "maximum";
+}
+
 export interface ArchivePeriod {
   archivedAt: number; // timestamp ms
   restoredAt: number | null; // timestamp ms; null while habit remains archived

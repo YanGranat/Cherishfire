@@ -534,7 +534,7 @@ for (const [start, end] of [
   assert.match(readSection, /finally \{[\s\S]{0,100}releaseTombstoneRead\(\)/);
 }
 assert.match(
-  actionSlice("  async deleteHabits(ids)", "  async markDay("),
+  actionSlice("  async deleteHabits(", "  async markDay("),
   /await habitPersistence\.deleteHabits\(deletedIdList\);[\s\S]{0,500}deletedHabitTombstones\.retireWhenReadersSettle\(deletedIds\)/,
   "a committed delete must retire tombstones only after older readers settle",
 );

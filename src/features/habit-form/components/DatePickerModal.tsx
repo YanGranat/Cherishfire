@@ -187,7 +187,9 @@ const DatePickerSelectedHeader = React.memo(function DatePickerSelectedHeader({
         paddingVertical: 14,
       }}
     >
-      <Text className="text-white text-xl font-semibold">{pickedLabel}</Text>
+      <Text accessibilityRole="header" className="text-white text-xl font-semibold">
+        {pickedLabel}
+      </Text>
     </View>
   );
 });
@@ -328,13 +330,21 @@ function DatePickerContent({
   const today = useCurrentLocalDate();
   return (
     <Pressable
+      accessible={false}
+      focusable={false}
       className="flex-1 items-center justify-center"
       style={{ backgroundColor: scrimColor }}
       onPress={() => {
         onCancel();
       }}
     >
-      <Pressable onPress={(event) => event.stopPropagation()}>
+      <Pressable
+        accessible={false}
+        focusable={false}
+        accessibilityViewIsModal
+        onAccessibilityEscape={onCancel}
+        onPress={(event) => event.stopPropagation()}
+      >
         <View
           className="bg-surface-elevated"
           style={{
@@ -371,6 +381,7 @@ function DatePickerContent({
             {/* Action buttons */}
             <View className="flex-row justify-end px-base pb-base gap-sm">
               <Pressable
+                accessibilityRole="button"
                 onPress={() => {
                   onCancel();
                 }}
@@ -381,6 +392,7 @@ function DatePickerContent({
                 </Text>
               </Pressable>
               <Pressable
+                accessibilityRole="button"
                 onPress={() => {
                   onConfirm(selection.getPickedDate());
                 }}

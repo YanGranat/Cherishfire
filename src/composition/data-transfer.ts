@@ -35,6 +35,7 @@ import {
 import { sqliteDataTransferRepository } from "@/data/sqlite/data-transfer-repository";
 import {
   prepareExportFile,
+  removeExpiredExportFiles,
   sharePreparedExportFile,
   type PreparedExportFile,
 } from "@/platform/data-transfer/share-export-file";
@@ -51,6 +52,7 @@ import {
 
 export {
   getDataTransferImportFileFailure,
+  removeExpiredExportFiles,
   type DataTransferImportFileFailure,
   type DataTransferImportFileSelection,
 };

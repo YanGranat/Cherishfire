@@ -199,9 +199,33 @@ assert.match(
 );
 assert.match(
   homeSource,
-  /<FAB[\s\S]{0,300}runNavigationIntent\(\{[\s\S]{0,120}target: "\/create"[\s\S]{0,300}pathname: "\/create"/,
-  "Create navigation must share the generation-safe Home navigation owner",
+  /<FAB onPress=\{handleOpenCreate\}/,
+  "the Home button must use its stable navigation callback",
 );
+function auditHomeCreateNavigation(source: string): void {
+  const selectedDate = { current: "2027-02-04" };
+  const pushes: unknown[] = [];
+  const openCreate = loadSourceCallableForAudit<() => void>(source, "handleOpenCreate", {
+    resolvedDateForListRef: selectedDate,
+    router: { push: (value: unknown) => pushes.push(value) },
+    runNavigationIntent: ({ target, dispatch }: { target: string; dispatch: () => void }) => {
+      assert.equal(target, "/create");
+      dispatch();
+      return { status: "dispatched" };
+    },
+  });
+  openCreate();
+  selectedDate.current = "2027-02-05";
+  openCreate();
+  assert.deepEqual(structuredClone(pushes), [
+    { pathname: "/create", params: { date: "2027-02-04" } },
+    { pathname: "/create", params: { date: "2027-02-05" } },
+  ]);
+}
+auditHomeCreateNavigation(homeSource);
+assert.throws(() => auditHomeCreateNavigation(
+  homeSource.replace("params: { date: resolvedDateForListRef.current },", 'params: { date: "2000-01-01" },'),
+), { name: "AssertionError" });
 const homeMainMenuSource = homeSource.slice(
   homeSource.indexOf("const HomeMainMenuController"),
   homeSource.indexOf("const HomeAboutDialogController"),

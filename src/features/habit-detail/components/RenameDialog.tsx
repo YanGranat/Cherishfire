@@ -71,6 +71,7 @@ function RenameDialogSession({
     >
       <TextInput
         defaultValue={currentName}
+        maxLength={Math.max(200, currentName.length)}
         selectionColor={accent}
         cursorColor={accent}
         onChange={(event) => handleNameChange(event.nativeEvent.text)}

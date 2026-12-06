@@ -11,6 +11,7 @@ import { auditNoteEditorLifecycle } from "./fixtures/audit-note-editor-lifecycle
 import { loadSourceCallableForAudit } from "./fixtures/load-source-callable-for-audit";
 import { assertNoteEditorViewportLayout } from "./audit-note-editor-viewport";
 import { mergeRecoveredDraft } from "../src/utils/recovered-draft";
+import type { NoteInputHandle } from "../src/features/notes/components/NoteInput";
 
 interface Element {
   type: unknown;
@@ -59,7 +60,7 @@ function mountComponent(source: string, exportName: string, props: Record<string
   let effects: (() => void)[] = [];
   let accent = "#1276B8";
   let dismissals = 0;
-  const forwardedRef = { current: null as { restoreDraft(recovery: { sequence: number; text: string }): boolean } | null };
+  const forwardedRef = { current: null as NoteInputHandle | null };
   const dependenciesEqual = (left?: unknown[], right?: unknown[]) =>
     left != null && right != null && left.length === right.length &&
     left.every((value, index) => Object.is(value, right[index]));
@@ -549,7 +550,11 @@ export function auditNotesVisibility(overrides: Sources = {}): void {
   assert.equal(rename.input().props.selectionColor, "#6B45A8");
   assert.equal(rename.input().props.cursorColor, "#6B45A8");
   rename.unmount();
-  const composer = mountComponent(overrides.noteInput ?? read("src/features/notes/components/NoteInput.tsx"), "NoteInput", { onSend: () => true, hidden: true, keyboardVisible: false, extraKeyboardLift: 0 });
+  const submittedNotes: string[] = [];
+  const composer = mountComponent(overrides.noteInput ?? read("src/features/notes/components/NoteInput.tsx"), "NoteInput", {
+    onSend: (text: string) => { submittedNotes.push(text); return true; },
+    hidden: true, keyboardVisible: false, extraKeyboardLift: 0,
+  });
   assert.equal(composer.input().props.selectionColor, "#1276B8");
   assert.equal(composer.input().props.cursorColor, "#1276B8");
   const send = find(composer.render(), (element) => element.type === "Pressable" && element.props.accessibilityLabel === "notes.send");
@@ -571,8 +576,124 @@ export function auditNotesVisibility(overrides: Sources = {}): void {
   composer.render();
   assert.equal(composer.input().props.value, "Unclaimed composer paragraph", "a repeated claimed composer recovery must not append duplicate text");
   assert.equal(composerFocuses, 1, "a repeated recovery must not refocus the composer");
+  assert.equal(composer.input().props.maxLength, undefined, "the composer must not truncate notes that the editor allows");
+  const longNote = "A line of text.\n".repeat(150).trim();
+  composer.input().props.onChange({ nativeEvent: { text: longNote } });
+  const longNoteSend = find(composer.render(), (element) => element.type === "Pressable" && element.props.accessibilityLabel === "notes.send");
+  assert.ok(longNoteSend);
+  longNoteSend.props.onPress();
+  assert.deepEqual(submittedNotes, [longNote], "long composer text must reach the submit command intact");
   composer.unmount();
+  auditComposerCardRecovery(overrides.noteInput ?? read("src/features/notes/components/NoteInput.tsx"), route);
   auditNoteEditorLifecycle({ noteCard: overrides.noteCard, route });
+}
+
+function auditComposerCardRecovery(noteInput: string, route: string): void {
+  const activeEditorNoteIdRef = { current: null as number | null };
+  const previousDraft = { sequence: 4, text: "Recover the original edit" };
+  const oldNote = { id: 1, clientMutationId: "note:1", text: "Original note", updatedAt: 1 };
+  const recoveryChange = {
+    sequence: 4, kind: "rollback", source: "update", clientMutationId: oldNote.clientMutationId,
+    noteId: oldNote.id, expectedPresent: true, expectedText: oldNote.text,
+    expectedUpdatedAt: oldNote.updatedAt, recoveryText: previousDraft.text as string | null,
+  };
+  const baselineSnapshot = { generation: 1, habitExists: true, presentationChanges: [recoveryChange], notes: [oldNote] };
+  let currentSnapshot = baselineSnapshot;
+  const noop = () => {};
+  const environment = {
+    exports: {},
+    require: () => ({ jsx: (type: unknown, props: unknown) => ({ type, props }) }),
+    NoteCard: "NoteCard",
+    editorSession: { generation: 1 },
+    handleSave: noop, handleDeleteRequest: noop, handleNoteEditingChange: noop,
+    handleNoteEditorUnmount: noop, handleNoteEditorReady: noop,
+    handleNoteEditorGeometry: noop, handleRecoveryApplied: noop,
+    editingNoteIds: new Set<number>(),
+    isFocused: true,
+    composerDefersCardRecovery: false,
+    noteRecoveryDrafts: new Map([[1, previousDraft]]),
+    canApplyCardRecovery: (_note: typeof oldNote, _sequence: number) => false,
+  };
+  const deferrals: boolean[] = [];
+  let sendAccepted = false;
+  const composer = mountComponent(noteInput, "NoteInput", {
+    hidden: false, keyboardVisible: true, extraKeyboardLift: 0,
+    onSend: () => sendAccepted,
+    onCardRecoveryDeferralChange: (value: boolean) => {
+      environment.composerDefersCardRecovery = value;
+      deferrals.push(value);
+    },
+  });
+  const handle = composer.handle()!;
+  const canApply = loadSourceCallableForAudit<(note: typeof oldNote, sequence: number) => boolean>(route, "canApplyCardRecovery", {
+    activeEditorNoteIdRef, noteInputRef: { current: handle }, editorSession: environment.editorSession,
+    navigation: { isFocused: () => environment.isFocused },
+    notesSession: { getSnapshot: () => currentSnapshot },
+    isExpectedNoteState: loadSourceCallableForAudit(route, "isExpectedNoteState", {}),
+  });
+  environment.canApplyCardRecovery = canApply;
+  const row = loadSourceCallableForAudit<(value: unknown) => Element>(route, "renderNote", environment, true);
+  const oldRow = () => row({ item: oldNote }).props;
+  const releasesOldDraft = () => canApply(oldNote, previousDraft.sequence);
+  const enter = (text: string) => {
+    composer.input().props.onChange({ nativeEvent: { text } });
+    composer.render();
+  };
+  assert.equal(oldRow().recoveryDraft, previousDraft);
+  assert.equal(releasesOldDraft(), true);
+  composer.input().props.onFocus();
+  assert.equal(oldRow().recoveryDraft, null, "focused composer must defer background card recovery even before typing");
+  assert.equal(releasesOldDraft(), false, "an already-rendered recovery offer must not preempt composer focus");
+  assert.equal(oldRow().canApplyRecovery, canApply);
+  enter("Write a second note");
+  enter("Write a second note now");
+  handle.releaseInputFocus();
+  assert.equal(oldRow().recoveryDraft, null, "keyboard dismissal must not abandon an unsent composer draft");
+  assert.equal(releasesOldDraft(), false);
+  assert.equal(composer.input().props.value, "Write a second note now");
+  assert.deepEqual(deferrals, [true], "keystrokes must not rerender the route while the composer owns the draft");
+  const send = find(composer.render(), (element) => element.type === "Pressable" && element.props.accessibilityLabel === "notes.send");
+  assert.ok(send);
+  send.props.onPress(); composer.render();
+  assert.equal(composer.input().props.value, "Write a second note now", "a refused send keeps the new draft");
+  assert.equal(oldRow().recoveryDraft, null, "a refused send must not release deferred recovery");
+  sendAccepted = true;
+  send.props.onPress(); composer.render();
+  assert.equal(composer.input().props.value, "");
+  assert.equal(oldRow().recoveryDraft, previousDraft, "the prior recovery must be offered as soon as send is accepted");
+  assert.equal(releasesOldDraft(), true);
+  assert.equal(composer.dismissals(), 0);
+  composer.input().props.onPress();
+  assert.equal(releasesOldDraft(), false, "a tap can re-engage a still-focused native field");
+  composer.input().props.onBlur();
+  assert.equal(oldRow().recoveryDraft, previousDraft, "leaving an empty composer offers pending recovery");
+  composer.input().props.onFocus(); enter("Another draft");
+  activeEditorNoteIdRef.current = 2;
+  environment.editingNoteIds.add(2);
+  assert.equal(oldRow().recoveryDraft, null, "recovery must not preempt a different card editor");
+  assert.equal(releasesOldDraft(), false);
+  activeEditorNoteIdRef.current = 1;
+  environment.editingNoteIds.delete(2); environment.editingNoteIds.add(1);
+  assert.equal(oldRow().recoveryDraft, previousDraft, "explicitly reopening that card may apply its own recovery");
+  assert.equal(releasesOldDraft(), true);
+  environment.isFocused = false;
+  assert.equal(oldRow().recoveryDraft, null, "an inactive screen must not offer pending recovery");
+  assert.equal(releasesOldDraft(), false);
+  environment.isFocused = true;
+  assert.equal(oldRow().recoveryDraft, previousDraft, "returning to the same screen may reoffer pending recovery");
+  currentSnapshot = { ...baselineSnapshot, generation: 2 };
+  assert.equal(releasesOldDraft(), false, "replacing the data invalidates recovery from the old generation");
+  currentSnapshot = { ...baselineSnapshot, habitExists: false };
+  assert.equal(releasesOldDraft(), false, "a deleted habit must not reopen a note editor");
+  currentSnapshot = { ...baselineSnapshot, presentationChanges: [] };
+  assert.equal(releasesOldDraft(), false, "a removed recovery must not be reapplied by a stale card");
+  currentSnapshot = { ...baselineSnapshot, notes: [] };
+  assert.equal(releasesOldDraft(), false, "a removed note must not reopen through stale list props");
+  currentSnapshot = { ...baselineSnapshot, notes: [{ ...oldNote, updatedAt: 2 }] };
+  assert.equal(releasesOldDraft(), false, "a newer revision of the same note must reject stale recovery");
+  currentSnapshot = baselineSnapshot;
+  assert.equal(releasesOldDraft(), true);
+  composer.unmount();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -580,6 +701,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const noteInput = read("src/features/notes/components/NoteInput.tsx");
   assert.ok(noteInput.includes("hitSlop={3}"));
   assert.throws(() => auditNotesVisibility({ noteInput: noteInput.replace("hitSlop={3}", "hitSlop={0}") }), { name: "AssertionError" });
+  assert.throws(() => auditNotesVisibility({ noteInput: noteInput.replace("            multiline\n", "            multiline\n            maxLength={2000}\n") }),
+    { name: "AssertionError", message: /the composer must not truncate/ });
+  const route = read(sourcePaths.route);
+  const unguardedCardRecoveryOffer = route.replace("editingNoteIds.size === 0 && !composerDefersCardRecovery", "editingNoteIds.size === 0");
+  assert.notEqual(unguardedCardRecoveryOffer, route);
+  assert.throws(() => auditNotesVisibility({ route: unguardedCardRecoveryOffer }),
+    { name: "AssertionError", message: /focused composer must defer/ });
+  const unguardedCardRecoveryEntry = route.replace("noteInputRef.current?.defersCardRecovery() : activeNoteId !== note.id", "false : activeNoteId !== note.id");
+  assert.notEqual(unguardedCardRecoveryEntry, route);
+  assert.throws(() => auditNotesVisibility({ route: unguardedCardRecoveryEntry }),
+    { name: "AssertionError", message: /already-rendered recovery offer/ });
   const rename = read(sourcePaths.rename);
   assert.throws(() => auditNotesVisibility({ rename: rename.replace('defaultValue={currentName}', 'defaultValue={currentName} value={draftRef.current}') }), { name: "AssertionError", message: /native editor must own/ });
   console.log("Notes visibility and editing audit passed.");

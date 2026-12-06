@@ -331,6 +331,12 @@ function auditDialog(source: string): void {
     let stopped = false;
     const card = hosts(fixture.tree).find((node) => node.type === "Pressable" && !node.props.ref && node.props.onLayout !== undefined)
       ?? hosts(fixture.tree).filter((node) => node.type === "Pressable")[1];
+    assert.equal(scrim.props.accessible, false);
+    assert.equal(scrim.props.focusable, false);
+    assert.equal(card.props.accessible, false);
+    assert.equal(card.props.focusable, false);
+    card.props.onAccessibilityEscape();
+    assert.equal(cancelled, 3, "the accessibility escape must follow the same cancellation path");
     card.props.onPress({ stopPropagation: () => { stopped = true; } });
     assert.equal(stopped, true);
     const footer = hosts(fixture.tree).find((node) => node.type === "View" && String(node.props.className).includes("justify-end gap-sm"))!;
@@ -340,8 +346,10 @@ function auditDialog(source: string): void {
     }
     fixture.render({ ...props, actions: [{ ...props.actions[0], disabled: true }] }); fixture.settleLayout();
     assert.equal(fixture.tree.props.onRequestClose(), false);
+    assert.equal(hosts(fixture.tree).filter(node => node.type === "Pressable")[1].props.onAccessibilityEscape, undefined,
+      "a disabled cancellation must not intercept VoiceOver escape");
     hosts(fixture.tree).find((node) => node.type === "Pressable" && node.props.ref)!.props.onPress();
-    assert.equal(cancelled, 2);
+    assert.equal(cancelled, 3);
     fixture.unmount();
     assert.equal(fixture.subscriberCount(), 0);
   }
@@ -590,6 +598,7 @@ function auditChromePreferenceEffect(source: string): void {
   const dependencies: unknown[][] = [];
   let pending: (() => void)[] = [];
   const requests: string[] = [];
+  let splashReleases = 0;
   const createElement = (type: unknown, props: object | null, ...children: unknown[]) => ({ type, props: { ...props, children } });
   const boundary = runInNewContext(ts.transpileModule(`(${declaration.getText(tree)})`, {
     fileName: "root.tsx", compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
@@ -599,6 +608,7 @@ function auditChromePreferenceEffect(source: string): void {
     useNativeColorMode: () => nativeMode,
     applyNativeColorPreference: (mode: string) => requests.push(mode),
     setAndroidNavigationBarTheme() {},
+    releaseAndroidLaunchSplashAfterLayout: () => { splashReleases++; },
     useLayoutEffect: (callback: () => void, next: unknown[]) => {
       const current = index++;
       const previous = dependencies[current];
@@ -611,10 +621,15 @@ function auditChromePreferenceEffect(source: string): void {
   const render = () => {
     index = 0;
     pending = [];
-    boundary({ children: null });
+    const tree = boundary({ children: null });
     pending.forEach((callback) => callback());
+    return tree;
   };
-  render();
+  const first = render();
+  assert.equal(splashReleases, 0);
+  assert.equal(typeof first.props.onLayout, "function");
+  first.props.onLayout();
+  assert.equal(splashReleases, 1, "the successful startup releases the splash at layout");
   nativeMode = "dark"; render();
   nativeMode = "light"; render();
   assert.deepEqual(requests, ["system"], "configuration events must not reapply an unchanged native preference");

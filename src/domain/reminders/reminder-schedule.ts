@@ -51,7 +51,13 @@ export function buildUpcomingReminderDates(
   habit: Habit,
   habitRecords: readonly ReminderScheduleRecord[] = [],
   now: Date,
+  options?: {
+    readonly limit?: number;
+    readonly retainElapsedToday?: (date: Date) => boolean;
+  },
 ): Date[] {
+  const limit = options?.limit ?? REMINDER_MAX_PER_HABIT;
+  if (limit <= 0) return [];
   if (habit.isArchived || !habit.reminderEnabled) return [];
   const times = parseReminderTimes(habit.reminderTime)
     .map((value) => parseReminderTime(value))
@@ -87,12 +93,16 @@ export function buildUpcomingReminderDates(
         triggerDate.setHours(time.hour, time.minute, 0, 0);
         return triggerDate;
       })
-      .filter((date) => date.getTime() > now.getTime())
+      .filter(
+        (date) =>
+          date.getTime() > now.getTime() ||
+          (offset === 0 && options?.retainElapsedToday?.(date) === true),
+      )
       .sort((left, right) => left.getTime() - right.getTime());
     for (const triggerDate of dayDates) {
       if (dates[dates.length - 1]?.getTime() === triggerDate.getTime()) continue;
       dates.push(triggerDate);
-      if (dates.length >= REMINDER_MAX_PER_HABIT) return dates;
+      if (dates.length >= limit) return dates;
     }
   }
 

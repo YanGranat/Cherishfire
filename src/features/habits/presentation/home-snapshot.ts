@@ -21,6 +21,23 @@ export interface HomeSnapshotController<
   ): TSnapshot["dayRecordsByDate"][string] | undefined;
 }
 
+export function resolveHomeDataPresentation({
+  allHabitsLoaded,
+  allDayRecordsLoaded,
+  isInteractiveDayLoaded,
+  loadFailed,
+}: {
+  allHabitsLoaded: boolean;
+  allDayRecordsLoaded: boolean;
+  isInteractiveDayLoaded: boolean;
+  loadFailed: boolean;
+}): "content" | "loading" | "error" {
+  if (allHabitsLoaded && allDayRecordsLoaded && isInteractiveDayLoaded) {
+    return "content";
+  }
+  return loadFailed ? "error" : "loading";
+}
+
 export function homeSnapshotChanged<T extends HomeSnapshotComparable>(
   previous: T,
   current: T,

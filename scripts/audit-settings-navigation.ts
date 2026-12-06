@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import ts from "typescript";
+import { loadSourceCallableForAudit } from "./fixtures/load-source-callable-for-audit";
 
 const root = resolve(import.meta.dirname, "..");
 const reviewedStackVersion = "7.7.2";
@@ -308,5 +310,43 @@ assert.doesNotMatch(
   /hiddenDeckMountCount|StatisticsFallbackScene|deckEnabled/,
   "Statistics must not keep invisible chart scenes mounted behind the visible presentation",
 );
+
+assert.match(rootLayout, /unstable_settings\s*=\s*\{\s*anchor:\s*"index"/,
+  "cold deep links must keep Home as their Back destination");
+const requireDependency = createRequire(import.meta.url);
+const { StackRouter, StackActions } = requireDependency("@react-navigation/routers");
+const routerConfig = {
+  routeNames: ["index", "statistics", "habit/[id]"],
+  routeParamList: {},
+  routeGetIdList: {},
+};
+const stackRouter = StackRouter({});
+const stack = stackRouter.getRehydratedState({
+  stale: true,
+  routes: [{ name: "index" }, { name: "statistics" }, { name: "habit/[id]" }],
+}, routerConfig);
+const popToHome = stackRouter.getStateForAction(stack, StackActions.popTo("index"), routerConfig);
+assert.deepEqual(popToHome.routes.map((route: { name: string }) => route.name), ["index"]);
+assert.equal(popToHome.routes[0].key, stack.routes[0].key, "notification return must retain the existing Home");
+const replacement = stackRouter.getStateForAction(stack, StackActions.replace("index"), routerConfig);
+assert.equal(replacement.routes.filter((route: { name: string }) => route.name === "index").length, 2,
+  "the former replacement action must reproduce the extra Home route");
+
+const screenBackSource = readFileSync(resolve(root, "src/hooks/useScreenBack.ts"), "utf8");
+function assertFocusedBack(source: string) {
+  let focused = true;
+  let backs = 0;
+  const runBackHook = loadSourceCallableForAudit<() => () => void>(source, "useScreenBack", {
+    useCallback: (callback: () => void) => callback,
+    useRouter: () => ({ back() { backs++; focused = false; } }),
+    useNavigation: () => ({ isFocused: () => focused }),
+  });
+  const back = runBackHook();
+  back();
+  back();
+  assert.equal(backs, 1, "a covered screen must not dispatch a second Back");
+}
+assertFocusedBack(screenBackSource);
+assert.throws(() => assertFocusedBack(screenBackSource.replace("if (navigation.isFocused())", "")), { name: "AssertionError" });
 
 console.log("Settings navigation architecture audit passed.");

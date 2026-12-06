@@ -82,6 +82,40 @@ const createSource = readFileSync("app/create.tsx", "utf8");
 const dateSource = readFileSync("src/features/habit-form/components/DatePickerModal.tsx", "utf8");
 const repeatSource = readFileSync("src/features/habits/presentation/repeat-labels.ts", "utf8");
 
+function auditEditRowHeight(source: string) {
+  for (const mode of ["light", "dark"]) {
+    const fixture = createRenderFixture();
+    const render = loadRender(source, "EditRows", {
+      React: fixture.react, ...fixture.react,
+      View: "View", Text: "Text", Pressable: "Pressable", MaterialIcons: "Icon",
+      useTranslation: () => ({ t: (key: string) => key }),
+      useVisualLanguage: () => "en", useVisualEffectiveMode: () => mode,
+      getRepeatLabel: () => "Daily", WEEKDAY_SHORT_KEYS: [],
+      formatLocalizedDate: () => "Apr 9", getReminderSummary: () => "08:00", darkTheme, lightTheme,
+    });
+    const press = [0, 0, 0];
+    const base = {
+      repeatSchedule: { type: "daily" }, startDate: "2027-04-09", reminderEnabled: true, reminderTime: "08:00",
+      onRepeatPress: () => press[0]++, onStartDatePress: () => press[1]++, onReminderPress: () => press[2]++,
+    };
+    for (const [extra, height] of [[{}, 40], [{ rowMinHeight: 41 }, 41], [{ rowMinHeight: 41, disabled: true }, 41]] as const) {
+      const rows = elements(fixture.render(render, { ...base, ...extra })).filter(node => node.type === "Pressable");
+      assert.equal(rows.length, 3);
+      for (const { props } of rows) {
+        assert.equal(style(props.style).minHeight, height);
+        props.onPress?.();
+      }
+    }
+    assert.deepEqual(press, [2, 2, 2], "archived rows retain their geometry without accepting taps");
+  }
+}
+const editRowSource = readFileSync("src/features/habit-detail/components/EditRows.tsx", "utf8");
+auditEditRowHeight(editRowSource);
+assert.throws(() => auditEditRowHeight(editRowSource.replace("minHeight: rowMinHeight", "minHeight: 40")),
+  { name: "AssertionError" });
+assert.match(readFileSync("app/habit/[id].tsx", "utf8"), /<EditRows[\s\S]{0,500}rowMinHeight=\{41\}/);
+assert.doesNotMatch(createSource, /<EditRows[\s\S]{0,550}rowMinHeight=/);
+
 function auditMonthlyLabels(source: string): void {
   const label = loadRender(source, "getRepeatLabel", {
     translate: (t: (key: string, options?: object) => string, key: string, options?: object) => t(key, options),
@@ -282,19 +316,28 @@ function auditStartupStatePalette(source: string): void {
     for (const mode of [undefined, "light", "dark"]) {
       const fixture = createRenderFixture();
       let nativeBar: boolean | undefined;
+      let splashReleases = 0;
       const startup = loadRender(source, "StartupState", {
         React: fixture.react, ...fixture.react,
         useLayoutEffect: (effect: () => void) => effect(),
         useNativeColorMode: () => system,
         setAndroidNavigationBarTheme: (value: boolean) => { nativeBar = value; },
+        releaseAndroidLaunchSplashAfterLayout: () => { splashReleases++; },
         View: "View", Text: "Text", Pressable: "Pressable", StatusBar: "StatusBar", ActivityIndicator: "Spinner",
         darkTheme, lightTheme, i18n: { t: (key: string) => key },
       });
+      const loading = fixture.render(startup, { mode });
+      assert.equal(elements(loading).find((node) => node.type === "View")!.props.onLayout, undefined);
       const tree = fixture.render(startup, { error: true, mode });
       const expectedDark = (mode ?? system) === "dark";
       assert.equal(nativeBar, expectedDark, "native buttons must be styled during layout, not after paint");
       assert.equal(elements(tree).find((node) => node.type === "StatusBar")!.props.style, expectedDark ? "light" : "dark");
-      assert.equal(style(elements(tree).find((node) => node.type === "View")!.props.style).backgroundColor, expectedDark ? darkTheme.background : lightTheme.background);
+      const container = elements(tree).find((node) => node.type === "View")!;
+      assert.equal(style(container.props.style).backgroundColor, expectedDark ? darkTheme.background : lightTheme.background);
+      assert.equal(splashReleases, 0);
+      assert.equal(typeof container.props.onLayout, "function");
+      container.props.onLayout();
+      assert.equal(splashReleases, 1, "the retry screen must be visible after startup fails");
     }
   }
 }
@@ -305,9 +348,50 @@ const startupSource = startupDeclaration.getText();
 for (const [target, replacement] of [
   ["useLayoutEffect", "useEffect"],
   ["(mode ?? systemColorScheme)", "systemColorScheme"],
+  ["error ? releaseAndroidLaunchSplashAfterLayout : undefined", "undefined"],
+  ["error ? releaseAndroidLaunchSplashAfterLayout : undefined", "releaseAndroidLaunchSplashAfterLayout"],
 ]) {
   assert.ok(startupSource.includes(target));
   assert.throws(() => auditStartupStatePalette(startupSource.replace(target, replacement)), { name: "AssertionError" });
+}
+function auditNativeLaunchSplash(source: string): void {
+  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+  for (const [os, expoGo] of [["android", false], ["android", true], ["ios", false], ["web", false]] as const) {
+    const events: string[] = [];
+    const frames: (() => void)[] = [];
+    const exports = { releaseAndroidLaunchSplashAfterLayout: () => assert.fail("Missing release callback") };
+    const modules: Record<string, unknown> = {
+      expo: { isRunningInExpoGo: () => expoGo },
+      "react-native": { Platform: { OS: os } },
+      "expo-splash-screen": {
+        preventAutoHideAsync: async () => { events.push("hold"); },
+        setOptions: ({ duration }: { duration: number }) => { events.push(`fade:${duration}`); },
+        hide: () => { events.push("hide"); },
+      },
+    };
+    runInNewContext(compiled, { exports, require: (name: string) => modules[name], requestAnimationFrame: (frame: () => void) => frames.push(frame) });
+    const managesSplash = os === "android" && !expoGo;
+    const expected = managesSplash ? ["hold", "fade:0"] : [];
+    assert.deepEqual(events, expected);
+    exports.releaseAndroidLaunchSplashAfterLayout();
+    exports.releaseAndroidLaunchSplashAfterLayout();
+    assert.deepEqual(events, expected, "hide must wait until the themed root's native layout");
+    assert.equal(frames.length, managesSplash ? 1 : 0);
+    for (const frame of frames) frame();
+    assert.deepEqual(events, managesSplash ? [...expected, "hide"] : []);
+  }
+}
+const launchSplashSource = readFileSync("src/platform/startup/android-launch-splash.ts", "utf8");
+auditNativeLaunchSplash(launchSplashSource);
+for (const [target, replacement] of [
+  ['Platform.OS === "android" && !isRunningInExpoGo()', 'Platform.OS === "android"'],
+  ["void preventAutoHideAsync().catch(() => undefined);", "void 0;"],
+  ["setOptions({ duration: 0 });", "void 0;"],
+  ["requestAnimationFrame(() => hide());", "hide();"],
+  ["if (!managesNativeSplash || releaseScheduled)", "if (!managesNativeSplash)"],
+]) {
+  assert.ok(launchSplashSource.includes(target));
+  assert.throws(() => auditNativeLaunchSplash(launchSplashSource.replace(target, replacement)), { name: "AssertionError" });
 }
 for (const [target, replacement] of [
   ["export function ErrorBoundary", "function ErrorBoundary"],
@@ -343,6 +427,7 @@ async function auditCreateLifecycle(source: string): Promise<void> {
     let cleanup: (() => void) | undefined;
     const hook = loadRender(source, "useCreateHabit", {
       useRouter: () => ({ back: () => navigations++ }),
+      useScreenOwnedHabitErrors: () => ({}),
       useHabitStore: (select: (store: object) => unknown) => select({
         createHabit: () => { writes++; return write; },
       }),
@@ -374,6 +459,9 @@ async function auditCreateLifecycle(source: string): Promise<void> {
       assert.equal(await pending, true);
       assert.equal(navigations, outcome === "unmount" ? 0 : 1);
       assert.equal(error, null);
+      assert.equal(await result.create(input), false,
+        "the save guard must remain closed while the successful screen leaves");
+      assert.equal(writes, 1);
     }
   }
 }
@@ -382,10 +470,11 @@ async function auditCreatePersistence(): Promise<void> {
   const source = readFileSync("src/features/habit-form/hooks/useCreateHabit.ts", "utf8");
   await auditCreateLifecycle(source);
   for (const [target, replacement] of [
-    ["await createHabit(input);", "router.back(); await createHabit(input);"],
+    ["await createHabit(input, writeOptions);", "router.back(); await createHabit(input, writeOptions);"],
     ["if (createInFlightRef.current)", "if (false)"],
+    ["if (isMountedRef.current) router.back();", "createInFlightRef.current = false; if (isMountedRef.current) router.back();"],
     ["if (isMountedRef.current) router.back();", "router.back();"],
-    ['if (isMountedRef.current) setError("create-failed");', "if (false) setError(null);"],
+    ['setError("create-failed");', "setError(null);"],
   ]) {
     assert.ok(source.includes(target));
     await assert.rejects(auditCreateLifecycle(source.replace(target, replacement)), { name: "AssertionError" });

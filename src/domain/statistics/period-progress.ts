@@ -1,4 +1,4 @@
-import type { DayStatus } from "@/types/habit";
+import { isCompletedDayStatus, type DayStatus } from "@/types/habit";
 
 export interface PeriodProgress {
   completed: number;
@@ -7,26 +7,21 @@ export interface PeriodProgress {
   percentageLabel: string;
 }
 
-export function isCompletedStatus(
-  status: DayStatus | null | undefined,
-): boolean {
-  return status === "done" || status === "minimum" || status === "maximum";
+export function getCompletedPercentage(completed: number, planned: number): number {
+  if (planned === 0 || completed === 0) return 0;
+  if (completed >= planned) return 100;
+  const exactPercentage = (completed / planned) * 100;
+  // An incomplete period must never look fully complete after rounding.
+  return exactPercentage < 1 ? exactPercentage : Math.min(99, Math.round(exactPercentage));
 }
 
-function formatPercentage(
-  completed: number,
-  planned: number,
-  occurrences: number,
-): string {
-  if (planned === 0) return occurrences > 0 ? "—" : "0";
-  if (completed === 0) return "0";
-  if (completed >= planned) return "100";
+export function formatCompletedPercentage(percentage: number): string {
+  return percentage > 0 && percentage < 1 ? "<1" : String(percentage);
+}
 
-  const exactPercentage = (completed / planned) * 100;
-  if (exactPercentage < 1) return "<1";
-
-  // An incomplete period must never look fully complete after rounding.
-  return String(Math.min(99, Math.round(exactPercentage)));
+function formatPercentage(completed: number, planned: number, occurrences: number): string {
+  if (planned === 0 && occurrences > 0) return "—";
+  return formatCompletedPercentage(getCompletedPercentage(completed, planned));
 }
 
 export function calculatePeriodProgress(
@@ -40,7 +35,7 @@ export function calculatePeriodProgress(
     if (status === "skipped") continue;
 
     planned += 1;
-    if (isCompletedStatus(status)) completed += 1;
+    if (isCompletedDayStatus(status)) completed += 1;
   }
 
   return {

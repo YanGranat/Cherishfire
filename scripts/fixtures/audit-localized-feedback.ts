@@ -160,7 +160,7 @@ function createEnvironment() {
     if (!translators.has(locale)) translators.set(locale, (key) => `${locale}:${key}`);
     return translators.get(locale)!;
   };
-  const router = { push() {}, back() {}, replace() {} };
+  const router = { push() {}, back() {}, dismissTo() {} };
   const navigation = () => ({ status: "dispatched" });
   const environment: Properties = {
     ...hooks.hooks,
@@ -171,6 +171,8 @@ function createEnvironment() {
     useVisualColorScheme: () => "orange",
     useRouter: () => router,
     useNavigationIntentGate: () => navigation,
+    useScreenBack: () => router.back,
+    useScreenOwnedHabitErrors: () => ({ shouldPublishError: () => false }),
     getAccentScheme: () => ({ base: "#C75C2D", pale: "#F4D7C6" }),
     darkTheme: { background: "#222222", muted: "#AAAAAA", menuSurface: "#202020" },
     lightTheme: { background: "#FFFFFF", muted: "#666666", surfaceElevated: "#FAFAFA" },

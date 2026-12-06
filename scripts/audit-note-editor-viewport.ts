@@ -6,9 +6,10 @@ import ts from "typescript";
 import { loadSourceCallableForAudit } from "./fixtures/load-source-callable-for-audit";
 
 type Tag = ts.JsxOpeningElement | ts.JsxSelfClosingElement;
-interface Sources { wrapper?: string; route?: string }
+interface Sources { wrapper?: string; route?: string; controller?: string }
 const wrapperPath = "src/platform/note-editor-viewport.tsx";
 const routePath = "app/habit/[id]/notes.tsx";
+const controllerPath = "modules/note-editor-metrics/android/src/main/java/expo/modules/noteeditormetrics/NoteEditorViewportController.kt";
 
 export function assertNoteEditorViewportLayout(source: string): void {
   const tree = ts.createSourceFile("notes.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -158,17 +159,23 @@ export function auditNoteEditorViewport(sources: Sources = {}): void {
   }
   assertNoteEditorViewportLayout(route);
   auditNativeOwner(route);
+  const controller = sources.controller ?? readFileSync(controllerPath, "utf8");
+  assert.doesNotMatch(controller, /\.getLocationOnScreen\(/,
+    "the native reveal must not mix display coordinates with the visible viewport");
+  assert.match(controller, /viewport\.offset\(0, windowTop\(scrollView\.rootView\)\)/,
+    "the root-relative viewport must be converted to the editor's window coordinate space");
 }
 
 export function auditNoteEditorViewportMutations(): number {
   const wrapper = readFileSync(wrapperPath, "utf8").replace(/\r\n/g, "\n");
   const route = readFileSync(routePath, "utf8").replace(/\r\n/g, "\n");
+  const controller = readFileSync(controllerPath, "utf8");
   const replace = (value: string, before: string, after: string) => {
     assert.equal(value.split(before).length, 2, "each viewport mutation must select one source region");
     return value.replace(before, after);
   };
-  auditNoteEditorViewport({ wrapper, route });
-  const trials: { wrapper?: string; route?: string; expected: string }[] = [
+  auditNoteEditorViewport({ wrapper, route, controller });
+  const trials: (Sources & { expected: string })[] = [
     { route: replace(route, "hideComposer && !keyboardVisible ? insets.bottom : 0", "false ? insets.bottom : 0"), expected: "transfer its safe area" },
     { route: replace(route, "hideComposer && !keyboardVisible ? insets.bottom : 0", "hideComposer ? insets.bottom : 0"), expected: "transfer its safe area" },
     { route: replace(route, "hideComposer && !keyboardVisible ? insets.bottom : 0", "!keyboardVisible ? insets.bottom : 0"), expected: "transfer its safe area" },
@@ -177,9 +184,11 @@ export function auditNoteEditorViewportMutations(): number {
     { wrapper: replace(wrapper, "nativeMetrics?.supportsViewport === true", "nativeMetrics !== null"), expected: "only with explicit capability" },
     { route: replace(route, "      if (hasNativeNoteEditorViewport) return;", ""), expected: "a native viewport must not start the JS keyboard geometry owner" },
     { route: replace(route, "      activeEditorGeometryRef.current = entry;\n      if (hasNativeNoteEditorViewport) return;", "      if (hasNativeNoteEditorViewport) return;\n      activeEditorGeometryRef.current = entry;"), expected: "retain the latest physical geometry identity" },
+    { controller: replace(controller, "view.getLocationInWindow(location)", "view.getLocationOnScreen(location)"), expected: "not mix display coordinates" },
+    { controller: replace(controller, "viewport.offset(0, windowTop(scrollView.rootView))", ""), expected: "root-relative viewport must be converted" },
   ];
   for (const trial of trials) {
-    assert.throws(() => auditNoteEditorViewport({ wrapper: trial.wrapper ?? wrapper, route: trial.route ?? route }),
+    assert.throws(() => auditNoteEditorViewport({ wrapper: trial.wrapper ?? wrapper, route: trial.route ?? route, controller: trial.controller ?? controller }),
       (error: unknown) => error instanceof assert.AssertionError && error.message.includes(trial.expected),
       `the viewport mutation must violate its intended behavior: ${trial.expected}`);
   }

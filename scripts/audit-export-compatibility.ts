@@ -12,7 +12,12 @@ import {
   verifyRestoredImportRows,
 } from "../src/application/data-transfer/data-transfer-codec";
 import { createHabitPersistenceApplication } from "../src/application/habits/habit-persistence";
-import { isDateInArchiveHistory, normalizeArchiveHistory } from "../src/domain/habits/archive-periods";
+import {
+  getArchiveDay,
+  hasCompletionOnArchiveDay,
+  isDateInArchiveHistory,
+  normalizeArchiveHistory,
+} from "../src/domain/habits/archive-periods";
 import { loadSqliteRepositoriesForAudit } from "./fixtures/load-sqlite-repositories-for-audit";
 import type { DataTransferRows } from "../src/application/data-transfer/data-transfer-model";
 import type { ArchivePeriod } from "../src/types/habit";
@@ -377,6 +382,20 @@ function mutateBaseline(
   return validateImportData(JSON.stringify(clone));
 }
 
+assert.match(mutateBaseline((value) => {
+  value.notes[0].text = "\ud800";
+}).error ?? "", /Invalid notes\[0\]\.text/);
+assert.match(mutateBaseline((value) => {
+  value.day_records.push({ ...value.day_records[0], id: 9001 });
+}).error ?? "", /Duplicate habit and date/);
+const textRoundTrip = buildExportJsonFromRows({
+  habits: normalized.habits,
+  dayRecords: normalized.day_records,
+  notes: normalized.notes.map((note, index) => index === 0 ? { ...note, text: "Entry \u{1f4dd}" } : note),
+  settings: normalized.settings,
+});
+assert.equal(normalizeImportData(textRoundTrip).notes[0].text, "Entry \u{1f4dd}");
+
 for (const [table, field] of [
   ["habits", "id"],
   ["habits", "displayOrder"],
@@ -686,7 +705,15 @@ async function auditArchiveTimezoneRoundTrip(): Promise<void> {
       resolveDisplayOrderFromStorage: true,
     });
     process.env.TZ = "Pacific/Kiritimati";
+    const archivedDayRecord = await application.markDay({
+      habitId: habit.id, date: "2032-04-10", status: "maximum",
+      now: Date.parse("2032-04-09T20:00:00.000Z"), validateSchedule: true,
+    });
     await application.archiveHabit(habit.id, Date.parse("2032-04-10T00:00:00.000Z"));
+    await assert.rejects(application.markDay({
+      habitId: habit.id, date: archivedDayRecord.date, status: "failure",
+      now: Date.parse("2032-04-10T01:00:00.000Z"), validateSchedule: true,
+    }));
     await application.restoreHabits([habit.id], Date.parse("2032-04-11T00:00:00.000Z"));
     process.env.TZ = "Pacific/Honolulu";
     await application.archiveHabit(habit.id, Date.parse("2032-04-11T05:00:00.000Z"));
@@ -712,12 +739,60 @@ async function auditArchiveTimezoneRoundTrip(): Promise<void> {
       const restored = await fixture.transfers.readConsistentSnapshot();
       assert.deepEqual(restored.habits[0].archiveHistory, expectedHistory);
       assert.deepEqual(membership(restored.habits[0].archiveHistory), expectedMembership, "timezone changes must preserve union membership after SQLite restoration");
+      assert.deepEqual(
+        restored.dayRecords.map(({ habitId, date, status }) => ({ habitId, date, status })),
+        [{ habitId: habit.id, date: archivedDayRecord.date, status: archivedDayRecord.status }],
+        "an archived-day completion must survive an export and a subsequent SQLite import",
+      );
+      assert.equal(
+        hasCompletionOnArchiveDay(
+          getArchiveDay(archivedDayRecord.date, restored.habits[0].archiveHistory),
+          restored.dayRecords[0]?.status,
+        ),
+        true,
+        "the restored mark must be counted using the original local archive boundary",
+      );
       return json;
     };
     await assertRoundTrip([false, true, true, true]);
     process.env.TZ = "Pacific/Honolulu";
     await application.restoreHabits([habit.id], Date.parse("2032-04-12T05:00:00.000Z"));
     closedJson = await assertRoundTrip([false, true, false, false]);
+
+    const rolledBackNow = Date.parse("2032-04-09T15:00:00.000Z");
+    process.env.TZ = "Etc/UTC";
+    const archived = await application.archiveHabit(habit.id, rolledBackNow);
+    assert.ok(archived?.archivedAt != null);
+    assert.equal(archived.archivedAt, Date.parse("2032-04-12T05:00:00.000Z"));
+    assert.equal(archived.archiveHistory.at(-1)?.archivedDate, "2032-04-09");
+    const afterArchive = await fixture.transfers.readConsistentSnapshot();
+    assert.equal(afterArchive.habits[0].archivedAt?.getTime(), archived.archivedAt);
+
+    // Simulate a local row written before timestamps were ordered and before
+    // local boundaries were stored. An export must still be restorable.
+    const legacyHistory = archived.archiveHistory.map(({ archivedAt, restoredAt }) => ({
+      archivedAt: restoredAt === null ? rolledBackNow : archivedAt,
+      restoredAt,
+    }));
+    await fixture.runtime.run(
+      "UPDATE habits SET archived_at = ?, archive_history = ? WHERE id = ?",
+      [rolledBackNow, JSON.stringify(legacyHistory), habit.id],
+    );
+    const legacySnapshot = await fixture.transfers.readConsistentSnapshot();
+    const legacyExport = buildExportJsonFromRows({
+      ...legacySnapshot,
+      exportedAt: "2032-04-13T00:00:00.000Z",
+    });
+    const repaired = normalizeImportData(legacyExport).habits[0];
+    assert.equal(repaired.archivedAt?.getTime(), archived.archivedAt);
+    assert.equal(repaired.archiveHistory.at(-1)?.archivedAt, archived.archivedAt);
+    assert.equal(repaired.archiveHistory.at(-1)?.archivedDate, "2032-04-09");
+    assert.deepEqual(membership(repaired.archiveHistory), [true, true, true, true]);
+    const [captured] = await fixture.habits.readAllHabits();
+    process.env.TZ = "Pacific/Kiritimati";
+    const [afterTravel] = await fixture.habits.readAllHabits();
+    assert.deepEqual(afterTravel.archiveHistory, captured.archiveHistory);
+    assert.equal(afterTravel.archiveHistory.find((period) => period.restoredAt === null)?.archivedDate, "2032-04-09");
   } finally {
     fixture.database.close();
     if (previousTimezone === undefined) delete process.env.TZ;

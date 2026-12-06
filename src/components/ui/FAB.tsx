@@ -17,7 +17,7 @@ interface FABProps {
   onPressIn?: () => void;
 }
 // A 56dp accent action button anchored to the bottom-right safe area.
-export function FAB({ onPress, onPressIn }: FABProps) {
+export const FAB = React.memo(function FAB({ onPress, onPressIn }: FABProps) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const accent = getAccentScheme(useVisualColorScheme());
@@ -63,4 +63,4 @@ export function FAB({ onPress, onPressIn }: FABProps) {
       <Entypo name="plus" size={34} color="#FFFFFF" />
     </AnimatedPressable>
   );
-}
+});

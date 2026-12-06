@@ -8,7 +8,17 @@ import { loadHabitStoreForAudit } from "./fixtures/load-habit-store-for-audit";
 import { loadSourceCallableForAudit } from "./fixtures/load-source-callable-for-audit";
 
 const mutation = process.argv.find(argument => argument.startsWith("--mutation="))?.slice(11);
-const knownMutations = new Set(["window-before-history", "history-not-enqueued", "duplicate-history", "mapping-timestamps", "mapping-date-allocation"]);
+const knownMutations = new Set([
+  "window-before-history",
+  "history-not-enqueued",
+  "duplicate-history",
+  "duplicate-in-flight-load",
+  "retry-reloads-ready-habits",
+  "unpublished-local-failure",
+  "duplicate-global-failure",
+  "mapping-timestamps",
+  "mapping-date-allocation",
+]);
 assert.ok(!mutation || knownMutations.has(mutation), "the selected startup mutation must be known");
 
 function replaceOnce(source: string, target: string, replacement: string): string {
@@ -60,15 +70,7 @@ interface EffectDefinition {
   readonly dependencies: readonly string[];
 }
 
-function startupEffects(): EffectDefinition[] {
-  let source = readFileSync(resolve("app/index.tsx"), "utf8");
-  if (mutation === "window-before-history") source = replaceOnce(source,
-    "    if (!allDayRecordsLoaded) return;\n    if (currentDayRecordsDate === selectedDate) return;",
-    "    if (currentDayRecordsDate === selectedDate) return;");
-  if (mutation === "history-not-enqueued") source = replaceOnce(source,
-    "    void loadAllDayRecords();", "    void 0;");
-  if (mutation === "duplicate-history") source = replaceOnce(source,
-    "    void loadAllDayRecords();", "    void loadAllDayRecords();\n    void loadAllDayRecords();");
+function startupEffects(source: string): EffectDefinition[] {
   const tree = ts.createSourceFile("index.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let owner: ts.FunctionExpression | undefined;
   const findOwner = (node: ts.Node): void => {
@@ -85,13 +87,16 @@ function startupEffects(): EffectDefinition[] {
     const [callback, dependencies] = call.arguments;
     if (!callback || !ts.isArrowFunction(callback) || !dependencies || !ts.isArrayLiteralExpression(dependencies)) continue;
     if (!ts.isBlock(callback.body)) continue;
-    const invokesHydration = callback.body.statements.some(statement => {
-      if (!ts.isExpressionStatement(statement)) return false;
-      const expression = ts.isVoidExpression(statement.expression) ? statement.expression.expression : statement.expression;
-      return ts.isCallExpression(expression) && ts.isIdentifier(expression.expression) &&
-        ["loadHabits", "loadAllDayRecords", "loadDayRecords"].includes(expression.expression.text);
-    });
-    if (!invokesHydration) continue;
+    function invokesHydration(node: ts.Node): boolean {
+      // Calls in deferred event callbacks are not startup effects.
+      if (ts.isFunctionLike(node)) return false;
+      if (
+        ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+        ["loadHomeData", "loadDayRecords"].includes(node.expression.text)
+      ) return true;
+      return ts.forEachChild(node, (child) => invokesHydration(child) || undefined) === true;
+    }
+    if (!invokesHydration(callback.body)) continue;
     const callbackText = callback.getText(tree);
     assert.ok(dependencies.elements.every(ts.isIdentifier), "data effect dependencies must remain explicit stable bindings");
     effects.push({ callback: callbackText, dependencies: dependencies.elements.map(node => node.getText(tree)) });
@@ -108,23 +113,66 @@ async function auditStartupDispatch(): Promise<void> {
   };
   const { storeModule, persistence } = loadHabitStoreForAudit({ habits: [initialHabit], records: [] });
   const store = storeModule.useHabitStore;
-  const definitions = startupEffects();
+  let source = readFileSync(resolve("app/index.tsx"), "utf8");
+  if (mutation === "window-before-history") source = replaceOnce(source,
+    "    if (!allDayRecordsLoaded) return;\n    if (currentDayRecordsDate === selectedDate) return;",
+    "    if (currentDayRecordsDate === selectedDate) return;");
+  if (mutation === "history-not-enqueued") source = replaceOnce(source,
+    "      current.allDayRecordsLoaded || loadAllDayRecords(options),", "      true,");
+  if (mutation === "duplicate-history") source = replaceOnce(source,
+    "      current.allDayRecordsLoaded || loadAllDayRecords(options),",
+    "      loadAllDayRecords(options),\n      current.allDayRecordsLoaded || loadAllDayRecords(options),");
+  if (mutation === "duplicate-in-flight-load") source = replaceOnce(source,
+    "    if (homeDataLoadRef.current) return homeDataLoadRef.current;",
+    "    if (false) return homeDataLoadRef.current;");
+  if (mutation === "retry-reloads-ready-habits") source = replaceOnce(source,
+    "      current.allHabitsLoaded || loadHabits(options),",
+    "      loadHabits(options),");
+  if (mutation === "unpublished-local-failure") source = replaceOnce(source,
+    "setHomeDataFailed(!habitsLoaded || !historyLoaded)",
+    "setHomeDataFailed(false)");
+  if (mutation === "duplicate-global-failure") source = replaceOnce(source,
+    "    const options = { publishError: false };",
+    "    const options = { publishError: true };");
+  const definitions = startupEffects(source);
   const queue: string[] = [];
   let rangeReads = 0;
   let historyReads = 0;
+  let historyShouldFail = false;
   const readRange = persistence.application.readDayRecordsInDateRange;
   const readHistory = persistence.application.readAllDayRecords;
   persistence.application.readDayRecordsInDateRange = (...args) => { rangeReads += 1; return readRange(...args); };
-  persistence.application.readAllDayRecords = () => { historyReads += 1; return readHistory(); };
+  persistence.application.readAllDayRecords = () => {
+    historyReads += 1;
+    return historyShouldFail
+      ? Promise.reject(new Error("History read failed"))
+      : readHistory();
+  };
   let pending: Promise<unknown>[] = [];
-  const loadHabits = () => { queue.push("habits"); pending.push(store.getState().loadHabits()); };
-  const loadAllDayRecords = () => { queue.push("history"); pending.push(store.getState().loadAllDayRecords()); };
+  const loadHabits: ReturnType<typeof store.getState>["loadHabits"] = (options) => {
+    queue.push("habits");
+    return store.getState().loadHabits(options);
+  };
+  const loadAllDayRecords: ReturnType<typeof store.getState>["loadAllDayRecords"] = (options) => {
+    queue.push("history");
+    return store.getState().loadAllDayRecords(options);
+  };
   const loadDayRecords = (date: string) => { queue.push("day"); pending.push(store.getState().loadDayRecords(date)); };
+  const homeDataLoadRef: { current: Promise<void> | null } = { current: null };
+  let homeDataFailed = false;
+  const requestHomeData = loadSourceCallableForAudit<() => Promise<void>>(
+    source, "loadHomeData", {
+      loadHabits, loadAllDayRecords, homeDataLoadRef, useHabitStore: store,
+      setHomeDataFailed: (failed: boolean) => { homeDataFailed = failed; },
+    },
+  );
+  const loadHomeData = () => { pending.push(requestHomeData()); };
   const previous = new Map<number, readonly unknown[]>();
   async function render(selectedDate: string): Promise<void> {
     const state = store.getState();
     const environment: Record<string, unknown> = {
-      loadHabits, loadAllDayRecords, loadDayRecords, selectedDate,
+      loadHomeData, loadDayRecords, selectedDate,
+      allHabitsLoaded: state.allHabitsLoaded,
       allDayRecordsLoaded: state.allDayRecordsLoaded,
       currentDayRecordsDate: state.currentDayRecordsDate,
       hasSelectedDateCached: Object.hasOwn(state.dayRecordsByDate, selectedDate),
@@ -145,7 +193,11 @@ async function auditStartupDispatch(): Promise<void> {
     }
     await Promise.all(pending);
   }
-  await render("2002-05-14");
+  const startup = render("2002-05-14");
+  const inFlightStartup = homeDataLoadRef.current;
+  assert.ok(inFlightStartup, "the cold screen must own one in-flight read");
+  assert.equal(requestHomeData(), inFlightStartup, "a repeated load must join the same in-flight request");
+  await startup;
   assert.deepEqual(queue, ["habits", "history"],
     "cold Home must enqueue only habits and complete history before any date-window read");
   assert.equal(historyReads, 1);
@@ -167,6 +219,24 @@ async function auditStartupDispatch(): Promise<void> {
   assert.equal(rangeReads, 0, "readiness recovery must not reintroduce the date-window query");
   await render("2002-05-15");
   assert.equal(store.getState().allDayRecordsLoaded, true);
+
+  historyShouldFail = true;
+  store.setState({ allDayRecordsLoaded: false });
+  const beforeFailure = queue.length;
+  await render("2002-05-15");
+  assert.deepEqual(queue.slice(beforeFailure), ["history"], "a failed history refresh must not reload ready habits");
+  assert.equal(homeDataFailed, true, "failed Home hydration must report a local error");
+  assert.equal(store.getState().error, null, "a local Home error must not also queue a global error");
+  assert.equal(store.getState().allDayRecordsLoaded, false, "a failed read cannot mark history ready");
+  historyShouldFail = false;
+  const beforeRetry = queue.length;
+  const retry = requestHomeData();
+  assert.equal(homeDataFailed, false, "an accepted retry clears the old failure immediately");
+  await retry;
+  assert.deepEqual(queue.slice(beforeRetry), ["history"], "retry must load only the missing history");
+  assert.equal(store.getState().allDayRecordsLoaded, true);
+  assert.equal(homeDataFailed, false);
+  assert.equal(homeDataLoadRef.current, null);
 }
 
 async function main(): Promise<void> {

@@ -185,6 +185,10 @@ class NotesSessionImpl implements NotesSession {
     this.onActivity();
     return () => {
       this.listeners.delete(listener);
+      if (!this.hasSubscribers() && this.snapshot.mutationError !== null && !this.hasUnclaimedRecovery()) {
+        this.publish({ mutationError: null });
+        return;
+      }
       this.onActivity();
     };
   };

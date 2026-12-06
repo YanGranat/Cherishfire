@@ -24,9 +24,12 @@ interface NoteInputProps {
   keyboardVisible: boolean;
   extraKeyboardLift: number;
   onDirtyChange?: (dirty: boolean) => void;
+  onCardRecoveryDeferralChange?: (deferred: boolean) => void;
 }
 export interface NoteInputHandle {
   restoreDraft(recovery: { sequence: number; text: string }): boolean;
+  defersCardRecovery(): boolean;
+  releaseInputFocus(): void;
 }
 // Bottom composer with bounded growth and an empty-draft disabled send action.
 export const NoteInput = forwardRef<NoteInputHandle, NoteInputProps>(
@@ -37,6 +40,7 @@ export const NoteInput = forwardRef<NoteInputHandle, NoteInputProps>(
       keyboardVisible,
       extraKeyboardLift,
       onDirtyChange,
+      onCardRecoveryDeferralChange,
     }: NoteInputProps,
     forwardedRef,
   ) {
@@ -70,11 +74,24 @@ export const NoteInput = forwardRef<NoteInputHandle, NoteInputProps>(
     const inputRef = useRef<TextInput>(null);
     const appliedRecoverySequenceRef = useRef(0);
     const dirtyRef = useRef(false);
+    const inputEngagedRef = useRef(false);
+    const cardRecoveryDeferredRef = useRef(false);
+    const publishCardRecoveryDeferral = () => {
+      const deferred = inputEngagedRef.current || dirtyRef.current;
+      if (deferred === cardRecoveryDeferredRef.current) return;
+      cardRecoveryDeferredRef.current = deferred;
+      onCardRecoveryDeferralChange?.(deferred);
+    };
+    const setInputEngaged = (engaged: boolean) => {
+      inputEngagedRef.current = engaged;
+      publishCardRecoveryDeferral();
+    };
     const publishDirty = (value: string) => {
       const next = value.trim().length > 0;
       if (next === dirtyRef.current) return;
       dirtyRef.current = next;
       onDirtyChange?.(next);
+      publishCardRecoveryDeferral();
     };
     const isSingleLineInput = inputHeight <= baseInputHeight + 1;
     const applyInputHeight = (value: number) => {
@@ -96,6 +113,8 @@ export const NoteInput = forwardRef<NoteInputHandle, NoteInputProps>(
       return baseInputHeight + inputLineHeight * (clampedLines - 1);
     };
     useImperativeHandle(forwardedRef, () => ({
+      defersCardRecovery: () => cardRecoveryDeferredRef.current,
+      releaseInputFocus: () => setInputEngaged(false),
       restoreDraft(recovery) {
         if (hidden) return false;
         if (recovery.sequence <= appliedRecoverySequenceRef.current) return true;
@@ -127,6 +146,7 @@ export const NoteInput = forwardRef<NoteInputHandle, NoteInputProps>(
         measuredInputHeightRef.current = baseInputHeight;
         setText("");
         publishDirty("");
+        setInputEngaged(false);
         setInputHeight(baseInputHeight);
         prevTextLengthRef.current = 0;
         lastEditWasDeleteRef.current = false;
@@ -166,6 +186,9 @@ export const NoteInput = forwardRef<NoteInputHandle, NoteInputProps>(
             value={text}
             selectionColor={accent}
             cursorColor={accent}
+            onFocus={() => setInputEngaged(true)}
+            onBlur={() => setInputEngaged(false)}
+            onPress={() => setInputEngaged(true)}
             onChange={(event) => {
               const value = event.nativeEvent.text;
               textValueRef.current = value;
@@ -190,7 +213,6 @@ export const NoteInput = forwardRef<NoteInputHandle, NoteInputProps>(
             }}
             placeholder={t("notes.placeholder")}
             multiline
-            maxLength={2000}
             className="flex-1 text-primary text-base mr-sm"
             style={{
               minHeight: baseInputHeight,

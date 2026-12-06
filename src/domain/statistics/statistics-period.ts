@@ -1,11 +1,11 @@
 import {
   calculatePeriodProgress,
-  isCompletedStatus,
+  getCompletedPercentage,
   type PeriodProgress,
 } from "@/domain/statistics/period-progress";
-import type { DayRecord, DayStatus, Habit } from "@/types/habit";
+import { isCompletedDayStatus, type DayRecord, type DayStatus, type Habit } from "@/types/habit";
 import type { StatisticsPeriod } from "@/types/settings";
-import { isDateInArchiveHistory } from "@/domain/habits/archive-periods";
+import { getArchiveDay, hasCompletionOnArchiveDay } from "@/domain/habits/archive-periods";
 import { isCivilDateKey } from "@/domain/dates/civil-date";
 import {
   createScheduleDateFacts,
@@ -31,6 +31,7 @@ export interface StatisticsPeriodRange {
 export interface StatisticsBarDataPoint {
   label: string;
   value: number;
+  hasPlan: boolean;
   isFuture: boolean;
   isToday: boolean;
 }
@@ -48,7 +49,7 @@ export interface StatisticsHeatmapCell {
 export interface StatisticsHabitBreakdownRow {
   habitId: number;
   name: string;
-  completionRate: number;
+  completionRate: number | null;
   currentStreak: number;
 }
 
@@ -299,7 +300,11 @@ export function calculateStatisticsPeriod(
       "Statistics period is outside the supported civil date range",
     );
   }
-  if (visibleHabits.length === 0) return EMPTY_STATISTICS_PERIOD_STATS;
+  if (visibleHabits.length === 0) {
+    return source.allHabits.length === 0
+      ? EMPTY_STATISTICS_PERIOD_STATS
+      : { ...EMPTY_STATISTICS_PERIOD_STATS, emptyReason: "no-scheduled" };
+  }
   const { startDay, endDay } = range;
   const periodDates = [];
   for (let day = startDay; day <= endDay; day += 1) {
@@ -337,6 +342,7 @@ export function calculateStatisticsPeriod(
   // One habit/date pass supplies every aggregate. Counters stay on each
   // prepared evaluation to avoid duplicate work and allocation.
   for (const { date: dateStr, scheduleFacts } of periodDates) {
+    let hasPlan = false;
     let scheduled = 0;
     let completed = 0;
     let archivedScheduled = 0;
@@ -350,19 +356,21 @@ export function calculateStatisticsPeriod(
 
     for (const evaluation of evaluations) {
       if (dateStr < evaluation.earliestDate) continue;
-      if (isDateInArchiveHistory(dateStr, evaluation.habit.archiveHistory)) {
+      const archiveDay = getArchiveDay(dateStr, evaluation.habit.archiveHistory);
+      const status = evaluation.statuses?.get(dateStr);
+      if (archiveDay !== "active" && !hasCompletionOnArchiveDay(archiveDay, status)) {
         continue;
       }
       if (!evaluation.isScheduled(dateStr, scheduleFacts)) continue;
 
+      hasPlan = true;
       evaluation.occurrenceCount += 1;
-      const status = evaluation.statuses?.get(dateStr);
       scheduledStatuses.push(status);
       if (status === "skipped") continue;
 
       scheduled += 1;
       effectiveHabitCount += 1;
-      const isCompleted = isCompletedStatus(status);
+      const isCompleted = isCompletedDayStatus(status);
       if (isCompleted) completed += 1;
       if (evaluation.habit.isArchived) {
         archivedScheduled += 1;
@@ -397,6 +405,7 @@ export function calculateStatisticsPeriod(
     barChartData.push({
       label: dateStr,
       value: scheduled > 0 ? Math.round((completed / scheduled) * 100) : 0,
+      hasPlan,
       isFuture: dateStr > source.todayStr,
       isToday: dateStr === source.todayStr,
     });
@@ -431,21 +440,16 @@ export function calculateStatisticsPeriod(
     .map((evaluation) => ({
       habitId: evaluation.habit.id,
       name: evaluation.habit.name,
-      completionRate:
-        evaluation.scheduledNonFuture > 0
-          ? Math.round(
-              (evaluation.completedNonFuture /
-                evaluation.scheduledNonFuture) *
-                100,
-            )
-          : 0,
+      completionRate: evaluation.scheduledNonFuture === 0
+        ? null
+        : getCompletedPercentage(evaluation.completedNonFuture, evaluation.scheduledNonFuture),
       currentStreak: resolveCurrentStreak(
         evaluation.habit,
         evaluation.records,
         streakEvaluationDate,
       ),
     }))
-    .sort((left, right) => right.completionRate - left.completionRate);
+    .sort((left, right) => (right.completionRate ?? -1) - (left.completionRate ?? -1));
 
   return {
     periodProgress: progress.percentageLabel,

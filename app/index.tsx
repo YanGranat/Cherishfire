@@ -10,7 +10,9 @@ import React, {
 import {
   InteractionManager,
   Platform,
+  Pressable,
   ScrollView,
+  Text,
   View,
   ActivityIndicator,
 } from "react-native";
@@ -41,7 +43,7 @@ import {
   type HomeDataTransferOverlayHandle,
 } from "@/features/habits/components/HomeDataTransferOverlayController";
 import { StatsProgressIcon } from "@/features/habits/components/StatsProgressIcon";
-import { createHomeSnapshotController } from "@/features/habits/presentation/home-snapshot";
+import { createHomeSnapshotController, resolveHomeDataPresentation } from "@/features/habits/presentation/home-snapshot";
 import {
   SEPARATOR_RENDER_HEIGHT,
   SLOT_HEIGHT,
@@ -642,6 +644,7 @@ const HabitListScreenContent = React.memo(function HabitListScreenContent({
   // --- Stores ---
   const {
     habits,
+    allHabitsLoaded,
     allDayRecords,
     allDayRecordsLoaded,
     loadHabits,
@@ -650,7 +653,6 @@ const HabitListScreenContent = React.memo(function HabitListScreenContent({
     preloadDayListSnapshotsWindow,
     loadAllDayRecords,
     refreshComputedData,
-    isLoading: isHabitDataLoading,
     error: habitStoreError,
     errorRevision: habitStoreErrorRevision,
     clearError: clearHabitStoreError,
@@ -979,14 +981,28 @@ const HabitListScreenContent = React.memo(function HabitListScreenContent({
     calendarStripRef.current?.revealToday();
   }, [todayDateStr, handleSelectDate]);
   // --- Load data ---
+  const [homeDataFailed, setHomeDataFailed] = useState(false);
+  const homeDataLoadRef = useRef<Promise<void> | null>(null);
+  const loadHomeData = useCallback(() => {
+    if (homeDataLoadRef.current) return homeDataLoadRef.current;
+    setHomeDataFailed(false);
+    const options = { publishError: false };
+    const current = useHabitStore.getState();
+    const request = Promise.all([
+      current.allHabitsLoaded || loadHabits(options),
+      current.allDayRecordsLoaded || loadAllDayRecords(options),
+    ]).then(
+      ([habitsLoaded, historyLoaded]) => setHomeDataFailed(!habitsLoaded || !historyLoaded),
+      () => setHomeDataFailed(true),
+    ).finally(() => {
+      homeDataLoadRef.current = null;
+    });
+    homeDataLoadRef.current = request;
+    return request;
+  }, [loadAllDayRecords, loadHabits]);
   useEffect(() => {
-    loadHabits();
-  }, [loadHabits]);
-  useEffect(() => {
-    if (allDayRecordsLoaded) return;
-    // The visible list needs full history, so enqueue it before any day slice.
-    void loadAllDayRecords();
-  }, [allDayRecordsLoaded, loadAllDayRecords]);
+    if (!allHabitsLoaded || !allDayRecordsLoaded) void loadHomeData();
+  }, [allHabitsLoaded, allDayRecordsLoaded, loadHomeData]);
   useEffect(() => {
     if (!allDayRecordsLoaded) return;
     if (currentDayRecordsDate === selectedDate) return;
@@ -1041,9 +1057,13 @@ const HabitListScreenContent = React.memo(function HabitListScreenContent({
   const activeItems = dayListSnapshot.activeItems;
   const completedItems = dayListSnapshot.completedItems;
   const statusByHabitId = dayListSnapshot.statusByHabitId;
-  const homeContentReady =
-    habitStoreError != null ||
-    (!isHabitDataLoading && isInteractiveDayLoaded && allDayRecordsLoaded);
+  const homeDataPresentation = resolveHomeDataPresentation({
+    allHabitsLoaded,
+    allDayRecordsLoaded,
+    isInteractiveDayLoaded,
+    loadFailed: homeDataFailed,
+  });
+  const homeContentReady = homeDataPresentation === "content";
 
   useEffect(() => {
     if (!habitState.allHabitsLoaded || !allDayRecordsLoaded) return;
@@ -1442,6 +1462,10 @@ const HabitListScreenContent = React.memo(function HabitListScreenContent({
     },
     [router, runNavigationIntent],
   );
+  const transferContextActionRef = useRef(transfer.handleContextAction);
+  useLayoutEffect(() => {
+    transferContextActionRef.current = transfer.handleContextAction;
+  }, [transfer.handleContextAction]);
   const handleContextAction = useCallback(
     (habitId: number, status: DayStatus) => {
       if (listIsFuture || transferBusyRef.current || getIsTransferBusy()) {
@@ -1458,22 +1482,32 @@ const HabitListScreenContent = React.memo(function HabitListScreenContent({
           status,
         });
       } else {
-        transfer.handleContextAction(habitId, status);
+        transferContextActionRef.current(habitId, status);
       }
     },
-    [getIsTransferBusy, interactiveDateForLists, listIsFuture, transfer],
+    [getIsTransferBusy, interactiveDateForLists, listIsFuture],
   );
+  const handleOpenCreate = useCallback(() => {
+    const result = runNavigationIntent({
+      target: "/create",
+      dispatch: () => {
+        router.push({
+          pathname: "/create",
+          params: { date: resolvedDateForListRef.current },
+        });
+      },
+    });
+    if (result.status === "failed") {
+      console.error("Failed to open habit creation", result.error);
+    }
+  }, [router, runNavigationIntent]);
   const handleContextArchive = useCallback(
     (habitId: number) => {
       void archiveHabit(habitId).catch((archiveError) => {
         console.error("Failed to archive habit", archiveError);
-        dataTransferOverlayRef.current?.showStatus({
-          title: t("common.dataErrorTitle"),
-          message: t("common.dataErrorMessage"),
-        });
       });
     },
-    [archiveHabit, t],
+    [archiveHabit],
   );
   const handleFailureSubmit = useCallback(
     (
@@ -1757,9 +1791,20 @@ const HabitListScreenContent = React.memo(function HabitListScreenContent({
       </View>
 
       {/* Scrollable content: active list + completed section */}
-      {(isHabitDataLoading && habits.length === 0) ||
-      !isInteractiveDayLoaded ||
-      !allDayRecordsLoaded ? (
+      {homeDataPresentation === "error" ? (
+        <View className="flex-1 items-center justify-center px-xl">
+          <Text className="text-muted text-base text-center mb-md">
+            {t("common.dataErrorMessage")}
+          </Text>
+          <Pressable
+            onPress={loadHomeData}
+            accessibilityRole="button"
+            className="min-h-[44px] justify-center px-md"
+          >
+            <Text className="text-primary text-base">{t("common.retry")}</Text>
+          </Pressable>
+        </View>
+      ) : homeDataPresentation === "loading" ? (
         <View className="flex-1 items-center justify-center">
           <ActivityIndicator size="small" color={headerIconColor} />
         </View>
@@ -1877,23 +1922,7 @@ const HabitListScreenContent = React.memo(function HabitListScreenContent({
       />
 
       {/* FAB */}
-      <FAB
-        onPress={() => {
-          const result = runNavigationIntent({
-            target: "/create",
-            dispatch: () => {
-              router.push({
-                pathname: "/create",
-                params: { date: resolvedDateForList },
-              });
-            },
-          });
-          if (result.status === "blocked") {
-          } else if (result.status === "failed") {
-            console.error("Failed to open habit creation", result.error);
-          }
-        }}
-      />
+      <FAB onPress={handleOpenCreate} />
 
       {/* Overlays */}
       <HomeMainMenuController

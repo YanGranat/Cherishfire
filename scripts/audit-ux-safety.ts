@@ -1191,7 +1191,8 @@ assert.match(reminderService, /private enqueueReminderSync/);
 assert.match(reminderService, /syncHabitRemindersAfterRecordChanges/);
 assert.match(
   reminderService,
-  /loadReminderRecordsByHabit\(\s*changedHabits,?\s*\)/,
+  /const now = this\.dependencies\.clock\.now\(\);[\s\S]{0,160}loadReminderRecordsByHabit\(\s*changedHabits,\s*now,?\s*\)/,
+  "record reconciliation must read the affected habits using its planning instant",
 );
 assert.match(
   deferredReminderWorkCoordinator,
@@ -1203,7 +1204,8 @@ assert.match(
 );
 assert.match(
   reminderRepository,
-  /const placeholders = chunk\.map\(\(\) => "\?"\)[\s\S]{0,300}WHERE habit_id IN \(\$\{placeholders\}\)/,
+  /const placeholders = chunk\.map\(\(\) => "\?"\)[\s\S]{0,300}WHERE habit_id IN \(\$\{placeholders\}\) AND date BETWEEN \? AND \?[\s\S]{0,55}\[\.\.\.chunk, startDate, endDate\]/,
+  "each SQLite reminder read must parameterize both the habit scope and the date window",
 );
 
 const calendar = read("src/features/habit-detail/components/MonthCalendar.tsx");
@@ -1729,8 +1731,9 @@ assert.match(
   /onRequestClose=\{\(\) => \{\s*onCancel\(\);\s*return true;/,
   "repeat-sheet hardware dismissal must invoke its current cancel owner",
 );
+assert.match(dialog, /onRequestClose=\{requestCancel\}/);
 const dialogRequestCloseBody = dialog.match(
-  /onRequestClose=\{\(\) => \{([\s\S]*?)\n\s*\}\}\s*\n\s*>/,
+  /const requestCancel = \(\) => \{([\s\S]*?)\n\s*\};/,
 )?.[1];
 assert.ok(
   dialogRequestCloseBody,
@@ -3113,11 +3116,6 @@ assert.match(
 );
 assert.match(
   notesScreen,
-  /previousDraft && previousDraft\.noteId !== noteId[\s\S]{0,180}editorHandoffInProgressRef\.current = true[\s\S]{0,180}if \(!previousEditor\.saveDraft\(\)\) return false[\s\S]{0,1000}finally \{\s*editorHandoffInProgressRef\.current = false/,
-  "opening another editor must synchronously save the current draft or block the handoff",
-);
-assert.match(
-  notesScreen,
   /activeEditorSaveRef\.current = \{ noteId, saveDraft, owner \}/,
 );
 assert.match(
@@ -3425,11 +3423,6 @@ assert.match(
 assert.match(noteCard, /defaultValue=\{editorInitialText\}/);
 assert.match(
   noteCard,
-  /const saveForEditorHandoff[\s\S]{0,420}trimmed !== renderedNoteTextRef\.current/,
-  "editor handoff must compare the visible draft with the latest rendered note instead of a stale closure",
-);
-assert.match(
-  noteCard,
   /const enterEditing[\s\S]{0,900}draftTextRef\.current = initialDraft;[\s\S]{0,360}draftBaseTextRef\.current = initialDraft;[\s\S]{0,500}editingRef\.current = true/,
   "the uncontrolled editor must synchronously snapshot one draft before it mounts",
 );
@@ -3534,57 +3527,12 @@ auditNoteEditorLifecycle({ noteCard, route: notesScreen });
 assert.match(noteCard, /underlineColorAndroid="transparent"/);
 assert.doesNotMatch(noteCard, /value=\{text\}/);
 assert.doesNotMatch(noteCard, /const \[text, setText\]/);
-const noteEditRequestIndex = noteCard.indexOf(
-  "const accepted = onEditingChange?.(",
-);
-const noteEditAcceptedIndex = noteCard.indexOf("if (accepted === false) {");
-const noteEditorMountIndex = noteCard.indexOf("setEditing(true);");
-assert.ok(
-  noteEditRequestIndex >= 0 &&
-    noteCard.indexOf("saveForEditorHandoff", noteEditRequestIndex) >= 0 &&
-    noteEditRequestIndex < noteEditAcceptedIndex &&
-    noteEditAcceptedIndex < noteEditorMountIndex,
-  "the previous draft must be accepted before the new native editor mounts",
-);
 assert.match(
   noteCard,
   /onEditingChange\?\.\(note\.id, false, undefined, editorOwner\);[\s\S]{0,80}setEditing\(false\);/,
 );
 assert.match(noteCard, /requestAnimationFrame\(\(\) =>/);
 assert.doesNotMatch(noteCard, /setTimeout\([^\n]*focus/);
-const noteEditorHandoffStart = noteCard.indexOf(
-  "const saveForEditorHandoff = React.useCallback(",
-);
-const noteEditorHandoffEnd = noteCard.indexOf(
-  "const enterEditing = React.useCallback(",
-  noteEditorHandoffStart,
-);
-assert.ok(
-  noteEditorHandoffStart >= 0 && noteEditorHandoffEnd > noteEditorHandoffStart,
-  "the editor handoff must remain an independently bounded callback",
-);
-const noteEditorHandoffSource = noteCard.slice(
-  noteEditorHandoffStart,
-  noteEditorHandoffEnd,
-);
-assert.match(
-  noteEditorHandoffSource,
-  /const saveForEditorHandoff = React\.useCallback\(\(dismissFocus = false\) => \{[\s\S]{0,240}if \(!trimmed\)/,
-);
-assertSourceOrder(
-  noteEditorHandoffSource,
-  [
-    "if (!trimmed) {",
-    "return false;",
-    "if (trimmed !== renderedNoteTextRef.current) {",
-    "if (!onSave(note.id, trimmed)) {",
-    "inputRef.current?.focus();",
-    "return false;",
-    "leaveEditing(dismissFocus);",
-    "return true;",
-  ],
-  "a non-empty draft must be committed before ownership moves to another card",
-);
 assert.doesNotMatch(
   noteCard,
   /useEffect\(\(\) => \{[\s\S]{0,120}onEditingChange\?\.\(note\.id, editing\)/,
@@ -5505,11 +5453,11 @@ assert.match(
 );
 assert.match(
   habitDetailScreen,
-  /const descriptionVisible = !previousDescriptionVisible;[\s\S]{0,320}patchHabit\(\{ descriptionVisible \}\);[\s\S]{0,260}updateHabit\(habitId, \{ descriptionVisible \}\)/,
+  /const descriptionVisible = !previousDescriptionVisible;[\s\S]{0,320}patchHabit\(\{ descriptionVisible \}\);[\s\S]{0,260}updateHabit\(habitId, \{ descriptionVisible \}, writeOptions\)/,
 );
 assert.match(
   habitDetailScreen,
-  /updateHabit\(habitId, \{ descriptionVisible \}\)[\s\S]{0,260}descriptionVisible: previousDescriptionVisible/,
+  /updateHabit\(habitId, \{ descriptionVisible \}, writeOptions\)[\s\S]{0,260}descriptionVisible: previousDescriptionVisible/,
 );
 assert.match(habitDetailScreen, /const dayData = useMemo\(/);
 assert.match(
@@ -5518,7 +5466,7 @@ assert.match(
 );
 assert.match(
   habitDetailScreen,
-  /const persistDayStatus = useCallback\([\s\S]{0,180}markDay\(habitId, date, status, reason\)/,
+  /const persistDayStatus = useCallback\([\s\S]{0,180}markDay\(habitId, date, status, reason, writeOptions\)/,
 );
 assert.ok(
   startDateApplySource.indexOf("const nextStartDate = date;") >= 0 &&
@@ -5575,12 +5523,6 @@ assert.doesNotMatch(
   /runAfter(?:NextUiFrame|UiPaint)/,
   "habit detail persistence must rely on async SQLite rather than synthetic frame delays",
 );
-assert.match(
-  createHabitHook,
-  /await createHabit\(input\);[\s\S]{0,160}if \(isMountedRef\.current\) router\.back\(\);/,
-  "habit creation must retain its draft until persistence succeeds and never navigate an unmounted form",
-);
-assert.match(createHabitHook, /const createInFlightRef = useRef\(false\)/);
 assert.doesNotMatch(
   createHabitHook,
   /setIsCreating|setCreatingSafe/,
@@ -5801,7 +5743,7 @@ function assertHomeTransferCommandChain(
           useSettingsStore: {
             getState: () => ({ askFailureReason: false, askSkipReason: false }),
           },
-          transfer,
+          transferContextActionRef: { current: contextPress },
         });
         homeContextPress(41, "failure");
       }

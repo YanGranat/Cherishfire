@@ -272,6 +272,25 @@ async function auditUnclaimedNotesRecovery(): Promise<void> {
   const registry = createNotesSessionRegistry(gateway);
   const session = registry.get(1);
   const generation = session.getSnapshot().generation;
+  const clearErrorSession = registry.get(99);
+  const stopFirst = clearErrorSession.subscribe(() => {});
+  const stopSecond = clearErrorSession.subscribe(() => {});
+  failWrite = true;
+  clearErrorSession.create("Retained unsent paragraph");
+  await clearErrorSession.whenIdle();
+  stopFirst();
+  stopSecond();
+  assert.equal(clearErrorSession.getSnapshot().mutationError, "save",
+    "closing the screen must preserve the failure while text still needs recovery");
+  const stopReopened = clearErrorSession.subscribe(() => {});
+  const recovered = clearErrorSession.getSnapshot().presentationChanges.at(-1)!;
+  assert.equal(clearErrorSession.acknowledgeRecovery(clearErrorSession.getSnapshot().generation, recovered.sequence), true);
+  assert.equal(clearErrorSession.getSnapshot().mutationError, "save",
+    "recovering text must not immediately hide the error on the same screen");
+  stopReopened();
+  assert.equal(clearErrorSession.getSnapshot().mutationError, null,
+    "a later route must not repeat an error whose draft has been recovered");
+
   failWrite = true;
   session.update(initial.id, "Failed editor text");
   await session.whenIdle();

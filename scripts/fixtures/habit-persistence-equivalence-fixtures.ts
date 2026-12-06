@@ -5,9 +5,7 @@ import type {
   RepeatSchedule,
 } from "../../src/types/habit";
 
-export const FIXED_NOW_MS = new Date(
-  "2026-07-24T12:00:00.000Z",
-).getTime();
+export const FIXED_NOW_MS = new Date(2026, 6, 24, 12).getTime();
 export const FIXED_TODAY = "2026-07-24";
 
 export function createHabitFixture(

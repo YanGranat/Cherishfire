@@ -1,5 +1,5 @@
 import * as DocumentPicker from "expo-document-picker";
-import { File } from "expo-file-system";
+import { Directory, File, Paths } from "expo-file-system";
 
 import { readBoundedDataTransferImportText } from "@/application/data-transfer/data-transfer-limits";
 
@@ -79,14 +79,27 @@ export function selectDataTransferImportFile(): Promise<DataTransferImportFileSe
 
         const asset = result.assets[0];
         const file = new File(asset.uri);
-        const { text } = await readBoundedDataTransferImportText({
-          getByteLength: () => {
-            const fileInfo = file.info();
-            return fileInfo.exists ? fileInfo.size : null;
-          },
-          readText: () => file.text(),
-        });
-        return { status: "selected", text };
+        try {
+          const { text } = await readBoundedDataTransferImportText({
+            getByteLength: () => {
+              const fileInfo = file.info();
+              return fileInfo.exists ? fileInfo.size : null;
+            },
+            readText: () => file.text(),
+          });
+          return { status: "selected", text };
+        } finally {
+          // Copy mode is needed for document providers. Remove only a copy
+          // owned by the picker, never a document URI selected by the user.
+          try {
+            const pickerCache = new Directory(Paths.cache, "DocumentPicker");
+            if (file.parentDirectory.uri === pickerCache.uri && file.exists) {
+              file.delete();
+            }
+          } catch {
+            // A cleanup failure must not discard an otherwise valid selection.
+          }
+        }
       } catch (error) {
         throw new DataTransferImportFileError(
           pickerReturned ? "file-read" : "picker-return",

@@ -96,6 +96,7 @@ function HeaderComponent({
         </Pressable>
       ) : (
         <Text
+          accessibilityRole="header"
           className={`text-primary font-semibold flex-1 ${centerTitle ? "text-center" : ""}`}
           style={{ fontSize: 20 }}
           numberOfLines={1}

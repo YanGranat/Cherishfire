@@ -3,6 +3,10 @@ import Module from "node:module";
 import { dirname, resolve } from "node:path";
 import ts from "typescript";
 import { getAdjacentReorder } from "../../src/utils/accessibility-reorder";
+import type {
+  StatisticsBarDataPoint,
+  StatisticsHabitBreakdownRow,
+} from "../../src/domain/statistics/statistics-period";
 
 type DependencyList = readonly unknown[] | undefined;
 
@@ -458,14 +462,10 @@ export function loadStatisticsScreenForAudit(
 export interface HabitBreakdownAuditHarness {
   readonly itemType: unknown;
   render(
-    habits: readonly {
-      habitId: number;
-      name: string;
-      completionRate: number;
-      currentStreak: number;
-    }[],
+    habits: readonly StatisticsHabitBreakdownRow[],
     appearance?: { colorScheme?: string; effectiveMode?: "light" | "dark" },
   ): AuditElement;
+  renderItem(item: AuditElement): AuditElement;
 }
 
 export function validateHabitBreakdownAuditTransform(
@@ -574,6 +574,10 @@ export function loadHabitBreakdownForAudit(
   }
   return {
     itemType,
+    renderItem(item) {
+      const render = (itemType as { render: (props: AuditElement["props"]) => AuditElement }).render;
+      return runtime.render(() => render(item.props));
+    },
     render(habits, appearance = {}) {
       colorScheme = appearance.colorScheme ?? colorScheme;
       effectiveMode = appearance.effectiveMode ?? effectiveMode;
@@ -588,12 +592,7 @@ export function loadHabitBreakdownForAudit(
 
 export interface BarChartAuditHarness {
   render(
-    data: readonly {
-      label: string;
-      value: number;
-      isFuture: boolean;
-      isToday: boolean;
-    }[],
+    data: readonly StatisticsBarDataPoint[],
     labels: readonly string[],
   ): AuditElement;
 }

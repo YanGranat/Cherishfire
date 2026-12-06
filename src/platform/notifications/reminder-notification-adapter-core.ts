@@ -50,7 +50,7 @@ interface NativeNotificationPermissionStatus {
 }
 
 export interface ReminderNotificationsNativeModule {
-  readonly AndroidImportance: { readonly HIGH: number };
+  readonly AndroidImportance: { readonly HIGH: number; readonly NONE?: number };
   readonly AndroidNotificationVisibility: { readonly PUBLIC: number };
   readonly IosAuthorizationStatus: { readonly PROVISIONAL: number };
   readonly SchedulableTriggerInputTypes: { readonly DATE: string };
@@ -66,6 +66,9 @@ export interface ReminderNotificationsNativeModule {
     }[]
   >;
   getLastNotificationResponse(): NativeNotificationResponse | null;
+  getNotificationChannelAsync?(
+    identifier: string,
+  ): Promise<{ readonly importance: number } | null>;
   getPermissionsAsync(): Promise<NativeNotificationPermissionStatus>;
   requestPermissionsAsync(options: {
     readonly ios: {
@@ -119,6 +122,10 @@ export interface ReminderNotificationAdapterDependencies {
   loadModule(): Promise<ReminderNotificationsNativeModule>;
   createNotificationIdentifier(): string;
   readonly schedulingJournal: ReminderSchedulingJournal;
+  readonly alarmMarker?: {
+    isPresent(): Promise<boolean>;
+    markPresent(): Promise<void>;
+  };
   readonly copy: {
     channelName(): string;
     notificationTitle(): string;
@@ -163,6 +170,7 @@ export function createReminderNotificationAdapter(
     null;
   let schedulingQueue: Promise<void> = Promise.resolve();
   let pendingSchedulingIdentifiers: readonly string[] | null | undefined;
+  let alarmsReconciled: boolean | undefined;
   const responseSubscribers = new Map<number, ResponseSubscriber>();
   let nextResponseSubscriberId = 1;
   let nativeResponseSubscription: { remove(): void } | null = null;
@@ -414,7 +422,17 @@ export function createReminderNotificationAdapter(
     const module = await getModule();
     if (!module) return "unavailable";
     const permission = await module.getPermissionsAsync();
-    if (isPermissionGranted(module, permission)) return "granted";
+    if (isPermissionGranted(module, permission)) {
+      if (dependencies.platform === "android" &&
+        module.getNotificationChannelAsync &&
+        module.AndroidImportance.NONE !== undefined) {
+        const channel = await module.getNotificationChannelAsync(REMINDER_ANDROID_CHANNEL_ID);
+        if (channel?.importance === module.AndroidImportance.NONE) {
+          return "denied";
+        }
+      }
+      return "granted";
+    }
     return permission.status === "denied" ? "denied" : "undetermined";
   }
 
@@ -453,6 +471,15 @@ export function createReminderNotificationAdapter(
       await recoverPendingScheduling(module);
 
       const requests = await module.getAllScheduledNotificationsAsync();
+      if (alarmsReconciled === undefined && dependencies.alarmMarker) {
+        try {
+          alarmsReconciled = await dependencies.alarmMarker.isPresent();
+        } catch {
+          // A failed read also gives no assurance that persisted requests have
+          // corresponding alarms. Replaying a matching identifier is safe.
+          alarmsReconciled = false;
+        }
+      }
       const byHabit = new Map<number, ScheduledHabitReminder[]>();
       for (const request of requests) {
         const habitId = toReminderDataHabitId(request.content.data);
@@ -461,6 +488,7 @@ export function createReminderNotificationAdapter(
           identifier: request.identifier,
           habitId,
           scheduleKey: toReminderDataScheduleKey(request.content.data),
+          ...(alarmsReconciled === false ? { alarmNeedsRecovery: true } : {}),
         };
         const existing = byHabit.get(habitId);
         if (existing) existing.push(scheduled);
@@ -472,13 +500,15 @@ export function createReminderNotificationAdapter(
 
   async function scheduleHabitReminder(
     input: ReminderNativeScheduleInput,
+    existingIdentifier?: string,
   ): Promise<void> {
     return runSchedulingOperation(async () => {
       const module = await getModule();
       if (!module) return;
       await recoverPendingScheduling(module);
 
-      const identifier = dependencies.createNotificationIdentifier();
+      const identifier =
+        existingIdentifier ?? dependencies.createNotificationIdentifier();
       // Native scheduling can persist a request before admitting its alarm.
       await dependencies.schedulingJournal.write([identifier]);
       pendingSchedulingIdentifiers = [identifier];
@@ -516,6 +546,20 @@ export function createReminderNotificationAdapter(
       }
       await dependencies.schedulingJournal.write([]);
       pendingSchedulingIdentifiers = [];
+    });
+  }
+
+  async function markAlarmsReconciled(): Promise<void> {
+    const marker = dependencies.alarmMarker;
+    if (!marker || alarmsReconciled !== false) return;
+    await runSchedulingOperation(async () => {
+      if (alarmsReconciled !== false) return;
+      // If marking fails, the live alarms are still valid. A later process
+      // may repair them again, without creating a second native request.
+      alarmsReconciled = true;
+      try {
+        await marker.markPresent();
+      } catch {}
     });
   }
 
@@ -567,6 +611,7 @@ export function createReminderNotificationAdapter(
       });
     },
     scheduleHabitReminder,
+    ...(dependencies.alarmMarker ? { markAlarmsReconciled } : {}),
     subscribeToResponses,
   };
 }

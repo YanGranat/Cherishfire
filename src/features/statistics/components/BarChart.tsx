@@ -4,25 +4,20 @@ import { View, Text } from "react-native";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { useTranslation } from "react-i18next";
 import { getAccentScheme, lightTheme } from "@/theme/colors";
+import type { StatisticsBarDataPoint } from "@/application/statistics/statistics-session";
 import {
   useVisualColorScheme,
   useVisualEffectiveMode,
 } from "@/components/ScreenPreferencesBoundary";
-interface BarDataPoint {
-  label: string;
-  value: number;
-  isFuture: boolean;
-  isToday: boolean;
-}
 interface BarChartProps {
-  data: BarDataPoint[];
+  data: readonly StatisticsBarDataPoint[];
   labels: string[];
   period: "week" | "month" | "year";
 }
 function createBarChartSlots(
-  data: readonly BarDataPoint[],
+  data: readonly StatisticsBarDataPoint[],
   slotCount: number,
-): (BarDataPoint | null)[] {
+): (StatisticsBarDataPoint | null)[] {
   return Array.from({ length: slotCount }, (_, index) => data[index] ?? null);
 }
 // Bars use the accent for completed progress and the muted color for the remainder.
@@ -123,20 +118,22 @@ export function BarChart({ data, labels, period }: BarChartProps) {
                           : "transparent",
                     }}
                   >
-                    <View
-                      style={{
-                        height: barHeight,
-                        width: "100%",
-                        borderRadius: 6,
-                        backgroundColor: point.isFuture ? accentSoft : accent,
-                        borderWidth: point.isFuture ? 0.5 : 0,
-                        borderColor: point.isFuture
-                          ? futureBarColor
-                          : "transparent",
-                        borderStyle: point.isFuture ? "dashed" : "solid",
-                        opacity: point.isFuture ? 0.75 : 1,
-                      }}
-                    />
+                    {point.hasPlan && (
+                      <View
+                        style={{
+                          height: barHeight,
+                          width: "100%",
+                          borderRadius: 6,
+                          backgroundColor: point.isFuture ? accentSoft : accent,
+                          borderWidth: point.isFuture ? 0.5 : 0,
+                          borderColor: point.isFuture
+                            ? futureBarColor
+                            : "transparent",
+                          borderStyle: point.isFuture ? "dashed" : "solid",
+                          opacity: point.isFuture ? 0.75 : 1,
+                        }}
+                      />
+                    )}
                   </View>
                 </View>
               );

@@ -10,7 +10,8 @@ import {
   getStatisticsCacheKey,
 } from "@/application/statistics/statistics-cache";
 import type { StatisticsPeriod } from "@/types/settings";
-import { prepareStreakStats } from "@/application/statistics/streak-cache";
+import { prepareStreakStats, retainStreakStatsForHabits } from "@/application/statistics/streak-cache";
+import { calculateCurrentStreak } from "@/domain/habits/streak";
 export type {
   StatisticsBarDataPoint,
   StatisticsHabitBreakdownRow,
@@ -73,6 +74,7 @@ function createStatisticsSession(
   source: StatisticsSourceSnapshot,
 ): StatisticsSession {
   sourceIndexBuildCount += 1;
+  retainStreakStatsForHabits(source.allHabits);
   const build = () => createStatisticsSourceIndex(source);
   return {
     source,
@@ -127,7 +129,17 @@ export function getStatisticsPeriod(
             period,
             periodOffset,
             (habit, records, evaluationDate) =>
-              prepareStreakStats(habit, records, evaluationDate).stats.current,
+              evaluationDate === source.todayStr
+                ? prepareStreakStats(habit, records, evaluationDate).stats.current
+                : calculateCurrentStreak(
+                    records,
+                    habit.repeatSchedule,
+                    habit.startDate,
+                    habit.archiveHistory,
+                    habit.scheduleHistory,
+                    evaluationDate,
+                    false,
+                  ),
           );
         return calculate();
       },

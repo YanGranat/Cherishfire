@@ -1,3 +1,4 @@
+import { addDays } from "date-fns/addDays";
 import { format } from "date-fns/format";
 import { DeferredReminderWorkCoordinator } from "@/application/reminders/deferred-reminder-work-coordinator";
 import type {
@@ -18,7 +19,7 @@ import {
   buildUpcomingReminderDates,
   canScheduleHabitReminders,
   isReminderRecordedStatus,
-  REMINDER_MAX_PER_HABIT,
+  REMINDER_LOOKAHEAD_DAYS,
   type ReminderScheduleRecord,
 } from "@/domain/reminders/reminder-schedule";
 import { buildReminderSyncSignature } from "@/domain/reminders/reminder-sync-signature";
@@ -137,8 +138,8 @@ class ReminderApplicationService implements ReminderService {
   private snapshotRecoveryRequired = false;
   private snapshotRecoveryPromise: Promise<void> | null = null;
   private foregroundRefreshPromise: Promise<void> | null = null;
-  // A failed capacity-only attempt may retry the same plan, but a later
-  // authoritative revision must not inherit its overdue-retention policy.
+  // A failed capacity probe may retry, but a newer plan must not take its
+  // native-list fast path in place of reconciling the changed inputs.
   private capacityRefreshRevision = 0;
   // Scheduling inputs are only a trigger-time hint. Native pending requests
   // remain authoritative for delivery and available capacity.
@@ -345,12 +346,33 @@ class ReminderApplicationService implements ReminderService {
 
   private async loadReminderRecordsByHabit(
     habitsList: readonly Habit[],
+    now: Date,
   ): Promise<Map<number, ReminderScheduleRecord[]>> {
     const trackedHabitIds = habitsList.map((habit) => habit.id);
     if (trackedHabitIds.length === 0) return new Map();
 
-    const rows =
-      await this.dependencies.dayRecords.readByHabitIds(trackedHabitIds);
+    // Older marks can only affect a completion-led interval until its full
+    // wait has elapsed. Consider history as well as the current schedule.
+    let longestInterval = 0;
+    for (const habit of habitsList) {
+      for (const schedule of [
+        habit.repeatSchedule,
+        ...(habit.scheduleHistory ?? []).map((entry) => entry.repeatSchedule),
+      ]) {
+        if (schedule.type === "interval" && schedule.fromCompletion) {
+          longestInterval = Math.max(longestInterval, schedule.every);
+        }
+      }
+    }
+    const earliest = addDays(now, -longestInterval);
+    const latest = addDays(now, REMINDER_LOOKAHEAD_DAYS);
+    const rows = await this.dependencies.dayRecords.readByHabitIds(
+      trackedHabitIds,
+      Number.isFinite(earliest.getTime()) && earliest.getFullYear() >= 1
+        ? format(earliest, "yyyy-MM-dd")
+        : "0001-01-01",
+      latest.getFullYear() <= 9999 ? format(latest, "yyyy-MM-dd") : "9999-12-31",
+    );
     const recordsByHabit = new Map<number, ReminderScheduleRecord[]>();
     for (const row of rows) {
       if (!isReminderRecordedStatus(row.status)) continue;
@@ -419,6 +441,29 @@ class ReminderApplicationService implements ReminderService {
     });
   }
 
+  private planHabitReminderDates(
+    habit: Habit,
+    records: readonly ReminderScheduleRecord[],
+    existing: readonly ScheduledHabitReminder[],
+    now: Date,
+    limit?: number,
+  ): Date[] {
+    const scheduledKeys = new Set(
+      existing
+        .filter((reminder) => !reminder.alarmNeedsRecovery)
+        .map((reminder) => reminder.scheduleKey),
+    );
+    return buildUpcomingReminderDates(habit, records, now, {
+      limit,
+      retainElapsedToday: (date) =>
+        scheduledKeys.has(this.dependencies.notifications.getHabitReminderScheduleKey({
+          habitId: habit.id,
+          habitName: habit.name,
+          date,
+        })),
+    });
+  }
+
   private async reconcileDesiredSchedules(
     desiredSchedules: readonly DesiredReminderSchedule[],
     existingByHabit: ReadonlyMap<number, readonly ScheduledHabitReminder[]>,
@@ -458,14 +503,20 @@ class ReminderApplicationService implements ReminderService {
     }
 
     const keptIdentifiers = new Set<string>();
-    const missing: DesiredReminderSchedule[] = [];
+    const missing: {
+      readonly desired: DesiredReminderSchedule;
+      readonly existingIdentifier?: string;
+    }[] = [];
     for (const desired of desiredByKey.values()) {
       const matches = availableByKey.get(desired.scheduleKey);
       const match = matches?.shift();
       if (match) {
         keptIdentifiers.add(match.identifier);
+        if (match.alarmNeedsRecovery) {
+          missing.push({ desired, existingIdentifier: match.identifier });
+        }
       } else {
-        missing.push(desired);
+        missing.push({ desired });
       }
     }
 
@@ -488,10 +539,11 @@ class ReminderApplicationService implements ReminderService {
       return false;
     }
 
-    for (const desired of allowScheduling ? missing : []) {
+    for (const { desired, existingIdentifier } of allowScheduling ? missing : []) {
       if (control && !control.isCurrent()) return false;
       await this.dependencies.notifications.scheduleHabitReminder(
         desired.input,
+        existingIdentifier,
       );
       // A later unit can fail after this request has already been accepted.
       this.admittedSchedules.set(desired.scheduleKey, desired);
@@ -499,12 +551,16 @@ class ReminderApplicationService implements ReminderService {
     }
 
     if (control && !control.isCurrent()) return false;
+    if (!scopeHabitIds && allowScheduling && desiredByKey.size > 0) {
+      await this.dependencies.notifications.markAlarmsReconciled?.();
+      if (control && !control.isCurrent()) return false;
+    }
     for (const [key, schedule] of this.admittedSchedules) {
       if (!scopeHabitIds || scopeHabitIds.has(schedule.input.habitId)) {
         this.admittedSchedules.delete(key);
       }
     }
-    const missingKeys = new Set(missing.map((schedule) => schedule.scheduleKey));
+    const missingKeys = new Set(missing.map(({ desired }) => desired.scheduleKey));
     for (const desired of desiredByKey.values()) {
       if (allowScheduling || !missingKeys.has(desired.scheduleKey)) {
         this.admittedSchedules.set(desired.scheduleKey, desired);
@@ -521,6 +577,7 @@ class ReminderApplicationService implements ReminderService {
       for (const reminder of reminders) {
         if (
           reminder.scheduleKey == null ||
+          reminder.alarmNeedsRecovery ||
           keys.has(reminder.scheduleKey) ||
           !this.admittedSchedules.has(reminder.scheduleKey)
         ) {
@@ -532,28 +589,6 @@ class ReminderApplicationService implements ReminderService {
     return keys.size === this.admittedSchedules.size;
   }
 
-  private pendingOverdueSchedules(
-    existingByHabit: ReadonlyMap<number, readonly ScheduledHabitReminder[]>,
-    recordsByHabit: ReadonlyMap<number, readonly ReminderScheduleRecord[]>,
-    now: Date,
-  ): DesiredReminderSchedule[] {
-    const retained = new Map<string, DesiredReminderSchedule>();
-    for (const reminders of existingByHabit.values()) {
-      for (const reminder of reminders) {
-        const admitted =
-          reminder.scheduleKey == null
-            ? undefined
-            : this.admittedSchedules.get(reminder.scheduleKey);
-        if (!admitted || admitted.input.date.getTime() > now.getTime()) continue;
-        const handled = recordsByHabit.get(admitted.input.habitId)?.some(
-          (record) => record.date === format(admitted.input.date, "yyyy-MM-dd"),
-        );
-        if (!handled) retained.set(admitted.scheduleKey, admitted);
-      }
-    }
-    return [...retained.values()];
-  }
-
   private async replaceGloballyLimitedReminderSchedule(
     habits: readonly Habit[],
     existingByHabit: ReadonlyMap<number, readonly ScheduledHabitReminder[]>,
@@ -562,7 +597,6 @@ class ReminderApplicationService implements ReminderService {
     control: ReminderWorkControl,
     now: Date,
     allowScheduling: boolean,
-    retainedOverdue: readonly DesiredReminderSchedule[] = [],
   ): Promise<boolean> {
     const candidates: {
       readonly habit: Habit;
@@ -575,10 +609,12 @@ class ReminderApplicationService implements ReminderService {
       if (!control.isCurrent()) return false;
       const habit = habits[habitOrder];
       if (!habit) continue;
-      const dates = buildUpcomingReminderDates(
+      const dates = this.planHabitReminderDates(
         habit,
         recordsByHabit.get(habit.id) ?? [],
+        existingByHabit.get(habit.id) ?? [],
         now,
+        pendingReminderLimit,
       );
       for (let dateOrder = 0; dateOrder < dates.length; dateOrder += 1) {
         const date = dates[dateOrder];
@@ -596,15 +632,12 @@ class ReminderApplicationService implements ReminderService {
     );
     const selected = candidates.slice(
       0,
-      Math.max(0, Math.floor(pendingReminderLimit) - retainedOverdue.length),
+      Math.max(0, Math.floor(pendingReminderLimit)),
     );
 
-    const desired = [
-      ...retainedOverdue,
-      ...selected.flatMap((candidate) =>
-        this.buildDesiredSchedules(candidate.habit, [candidate.date]),
-      ),
-    ];
+    const desired = selected.flatMap((candidate) =>
+      this.buildDesiredSchedules(candidate.habit, [candidate.date]),
+    );
     if (
       !(await this.reconcileDesiredSchedules(
         desired,
@@ -911,19 +944,8 @@ class ReminderApplicationService implements ReminderService {
     }
 
     const completionRecordsByHabit =
-      await this.loadReminderRecordsByHabit(toSchedule);
+      await this.loadReminderRecordsByHabit(toSchedule, request.now);
     if (!(await control.checkpoint())) return false;
-
-    // An elapsed trigger is not proof of delivery: Android may still hold an
-    // inexact request. Only a same-plan capacity refill retains those requests.
-    const retainedOverdue =
-      request.refillPending && granted
-        ? this.pendingOverdueSchedules(
-            existingByHabit,
-            completionRecordsByHabit,
-            request.now,
-          )
-        : [];
 
     const pendingReminderLimit =
       this.dependencies.notifications.pendingReminderLimit;
@@ -937,30 +959,22 @@ class ReminderApplicationService implements ReminderService {
           control,
           request.now,
           granted,
-          retainedOverdue,
         ))
       ) {
         return false;
       }
     } else {
-      const desired: DesiredReminderSchedule[] = [...retainedOverdue];
+      const desired: DesiredReminderSchedule[] = [];
       const now = request.now;
       for (const habit of toSchedule) {
         if (!control.isCurrent()) return false;
-        const dates = buildUpcomingReminderDates(
+        const dates = this.planHabitReminderDates(
           habit,
           completionRecordsByHabit.get(habit.id) ?? [],
+          existingByHabit.get(habit.id) ?? [],
           now,
         );
-        const retainedCount = retainedOverdue.filter(
-          (schedule) => schedule.input.habitId === habit.id,
-        ).length;
-        desired.push(
-          ...this.buildDesiredSchedules(
-            habit,
-            dates.slice(0, Math.max(0, REMINDER_MAX_PER_HABIT - retainedCount)),
-          ),
-        );
+        desired.push(...this.buildDesiredSchedules(habit, dates));
         if (!(await control.checkpoint())) return false;
       }
       if (
@@ -1185,21 +1199,22 @@ class ReminderApplicationService implements ReminderService {
       if (!(await control.checkpoint())) {
         return;
       }
+      const now = this.dependencies.clock.now();
       const recordsByHabit =
-        await this.loadReminderRecordsByHabit(changedHabits);
+        await this.loadReminderRecordsByHabit(changedHabits, now);
       if (!(await control.checkpoint())) {
         return;
       }
 
-      const now = this.dependencies.clock.now();
       const desired: DesiredReminderSchedule[] = [];
       for (const habit of changedHabits) {
         if (!control.isCurrent()) {
           return;
         }
-        const dates = buildUpcomingReminderDates(
+        const dates = this.planHabitReminderDates(
           habit,
           recordsByHabit.get(habit.id) ?? [],
+          existingByHabit.get(habit.id) ?? [],
           now,
         );
         desired.push(...this.buildDesiredSchedules(habit, dates));

@@ -1,9 +1,11 @@
 import { Linking, Platform } from "react-native";
+import { requireOptionalNativeModule } from "expo";
 import { uuid } from "expo-modules-core";
 import type * as ExpoNotifications from "expo-notifications";
 import i18n from "@/i18n/config";
 import {
   createReminderNotificationAdapter,
+  type ReminderNotificationAdapterDependencies,
   type ReminderNotificationsNativeModule,
 } from "@/platform/notifications/reminder-notification-adapter-core";
 import { createReminderSchedulingJournal } from "@/platform/notifications/reminder-scheduling-journal";
@@ -17,6 +19,7 @@ type ExpoNotificationsModule = Pick<
   | "clearLastNotificationResponse"
   | "getAllScheduledNotificationsAsync"
   | "getLastNotificationResponse"
+  | "getNotificationChannelAsync"
   | "getPermissionsAsync"
   | "IosAuthorizationStatus"
   | "requestPermissionsAsync"
@@ -35,6 +38,7 @@ async function importLocalNotificationsModule(): Promise<ExpoNotificationsModule
     scheduledRequests,
     cancellation,
     channels,
+    readChannel,
     handler,
     permissions,
     responses,
@@ -46,6 +50,7 @@ async function importLocalNotificationsModule(): Promise<ExpoNotificationsModule
     import("expo-notifications/build/getAllScheduledNotificationsAsync"),
     import("expo-notifications/build/cancelScheduledNotificationAsync"),
     import("expo-notifications/build/setNotificationChannelAsync"),
+    import("expo-notifications/build/getNotificationChannelAsync"),
     import("expo-notifications/build/NotificationsHandler"),
     import("expo-notifications/build/NotificationPermissions"),
     import("expo-notifications/build/NotificationsEmitter"),
@@ -63,6 +68,7 @@ async function importLocalNotificationsModule(): Promise<ExpoNotificationsModule
     clearLastNotificationResponse: responses.clearLastNotificationResponse,
     getAllScheduledNotificationsAsync: scheduledRequests.default,
     getLastNotificationResponse: responses.getLastNotificationResponse,
+    getNotificationChannelAsync: readChannel.default,
     getPermissionsAsync: permissions.getPermissionsAsync,
     IosAuthorizationStatus: permissionTypes.IosAuthorizationStatus,
     requestPermissionsAsync: permissions.requestPermissionsAsync,
@@ -74,11 +80,39 @@ async function importLocalNotificationsModule(): Promise<ExpoNotificationsModule
   };
 }
 
+function createAlarmMarker(): ReminderNotificationAdapterDependencies["alarmMarker"] {
+  // Android 15+ delivers BOOT_COMPLETED after leaving the stopped state,
+  // which already lets Expo restore scheduled local notifications.
+  if (Platform.OS !== "android" || Number(Platform.Version) >= 35) return undefined;
+  type NativeAlarmMarker = { isPresent(): Promise<boolean>; markPresent(): Promise<void> };
+  let nativeMarker: NativeAlarmMarker | null | undefined;
+  function load(): NativeAlarmMarker | null {
+    if (nativeMarker !== undefined) return nativeMarker;
+    try {
+      nativeMarker = requireOptionalNativeModule<NativeAlarmMarker>("ReminderAlarmMarker");
+    } catch {
+      nativeMarker = null;
+    }
+    return nativeMarker;
+  }
+  return {
+    // Expo Go has no marker module. It keeps Expo's default behavior.
+    async isPresent() {
+      return (await load()?.isPresent()) ?? true;
+    },
+    async markPresent() {
+      await load()?.markPresent();
+    },
+  };
+}
+
 export function createExpoReminderNotificationAdapter() {
+  const alarmMarker = createAlarmMarker();
   return createReminderNotificationAdapter({
     platform: Platform.OS,
     createNotificationIdentifier: () => uuid.v4(),
     schedulingJournal: createReminderSchedulingJournal(),
+    ...(alarmMarker ? { alarmMarker } : {}),
     loadModule: async () =>
       (await importLocalNotificationsModule()) as unknown as ReminderNotificationsNativeModule,
     copy: {

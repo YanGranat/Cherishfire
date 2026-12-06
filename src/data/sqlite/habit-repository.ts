@@ -17,7 +17,7 @@ import {
   toRepeatSchedule,
   toScheduleHistory,
 } from "@/types/habit";
-import { normalizeArchiveHistory } from "@/domain/habits/archive-periods";
+import { captureLegacyArchiveDates, normalizeArchiveHistory } from "@/domain/habits/archive-periods";
 import type {
   HabitPatch,
   HabitPersistenceRepository,
@@ -365,7 +365,22 @@ export const sqliteHabitRepository: HabitPersistenceRepository = {
        FROM habits
        ORDER BY display_order ASC, id ASC`,
     );
-    return rows.map(mapRawHabitRow);
+    const repairs: Promise<unknown>[] = [];
+    const habits = rows.map((row) => {
+      const stored = mapHabitDatabaseRow(row);
+      const archiveHistory = captureLegacyArchiveDates(stored.archiveHistory);
+      if (archiveHistory !== stored.archiveHistory) {
+        // Leave newer archive changes untouched. A failed repair must not
+        // prevent reading habits; the next load can try again.
+        repairs.push(runtimeDb.run(
+          "UPDATE habits SET archive_history = ? WHERE id = ? AND archive_history = ?",
+          [JSON.stringify(archiveHistory), row.id, row.archive_history],
+        ).catch(() => {}));
+      }
+      return mapHabitPersistenceRow({ ...stored, archiveHistory });
+    });
+    if (repairs.length > 0) await Promise.all(repairs);
+    return habits;
   },
   async readDayRecordsForHabit(habitId) {
     const rows = await runtimeDb.getAll<RawDayRecordDatabaseRow>(

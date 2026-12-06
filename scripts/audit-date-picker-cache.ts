@@ -22,6 +22,14 @@ import { formatLocalizedDate, getDateFnsLocale } from "../src/utils/date";
 
 const august = new Date(2026, 7, 18, 12);
 const cache = new DatePickerMonthModelCache(3);
+for (const year of [1900, 2000, 2026]) {
+  for (let month = 0; month < 12; month++) {
+    const model = cache.get(new Date(year, month, 15, 12), "en");
+    const expected = new Date(year, month + 1, 0, 12).getDate();
+    assert.deepEqual(model.days.map(day => day.dayNumber),
+      Array.from({ length: expected }, (_, day) => day + 1));
+  }
+}
 const firstLookup = cache.getWithStatus(august, "ru");
 const augustRu = firstLookup.model;
 
@@ -355,7 +363,7 @@ function auditPrimitiveCalendarCells(source: string): void {
           dateStr: "2024-02-14",
           dayNumber: 14,
           status,
-          isArchivedPeriod: archived,
+          showArchiveColor: archived,
           isBeforeStart: before,
           isFutureDay: future,
           isTodayDay: today,

@@ -50,6 +50,8 @@ import { parseHabitRouteId } from "@/domain/habits/route-id";
 import { resolveHabitDetailPresentationState } from "@/features/habit-detail/utils/presentation-state";
 import { OneShotActionGate } from "@/application/interaction/one-shot-action-gate";
 import { useNavigationIntentGate } from "@/hooks/useNavigationIntentGate";
+import { useScreenBack } from "@/hooks/useScreenBack";
+import { useScreenOwnedHabitErrors } from "@/hooks/useScreenOwnedHabitErrors";
 function mixHexColor(hexA: string, hexB: string, amount: number): string {
   const t = Math.max(0, Math.min(1, amount));
   const a = hexA.replace("#", "");
@@ -74,6 +76,7 @@ interface DetailActionResult {
 function HabitDetailScreenContent({ habitId }: { habitId: number }) {
   const router = useRouter();
   const runNavigationIntent = useNavigationIntentGate();
+  const writeOptions = useScreenOwnedHabitErrors();
   const { t } = useTranslation();
   const colorScheme = useVisualColorScheme();
   const effectiveMode = useVisualEffectiveMode();
@@ -180,12 +183,14 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
           );
           const isLatest =
             actionVersionsRef.current.get(actionScope) === version;
-          if (isLatest) setActionError(true);
+          if (isLatest && writeOptions.shouldPublishError?.() !== true) {
+            setActionError(true);
+          }
           return { succeeded: false, isLatest };
         }
       })();
     },
-    [],
+    [writeOptions],
   );
   const handleDescriptionSave = useCallback(
     (text: string) => {
@@ -194,7 +199,7 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
       const previousDescription = currentHabit.description;
       patchHabit({ description: text });
       void runDetailAction("description", async () => {
-        await updateHabit(habitId, { description: text });
+        await updateHabit(habitId, { description: text }, writeOptions);
       }).then(({ succeeded, isLatest }) => {
         if (succeeded || !isLatest) return;
         patchHabit({ description: previousDescription });
@@ -207,7 +212,7 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
       });
       return true;
     },
-    [habitId, patchHabit, reload, runDetailAction, updateHabit],
+    [habitId, patchHabit, reload, runDetailAction, updateHabit, writeOptions],
   );
   const handleToggleDescription = useCallback(() => {
     if (!habitRef.current || habitRef.current.isArchived) {
@@ -223,7 +228,7 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
       updatedAt: Date.now(),
     };
     void runDetailAction("description-visibility", async () => {
-      await updateHabit(habitId, { descriptionVisible });
+      await updateHabit(habitId, { descriptionVisible }, writeOptions);
     }).then(({ succeeded, isLatest }) => {
       if (succeeded || !isLatest) return;
       if (habitRef.current) {
@@ -235,7 +240,7 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
       }
       patchHabit({ descriptionVisible: previousDescriptionVisible });
     });
-  }, [habitId, patchHabit, runDetailAction, updateHabit]);
+  }, [habitId, patchHabit, runDetailAction, updateHabit, writeOptions]);
   const handleRename = useCallback(
     (name: string) => {
       const currentHabit = habitRef.current;
@@ -243,14 +248,14 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
       const previousName = currentHabit.name;
       patchHabit({ name });
       void runDetailAction("rename", async () => {
-        await renameHabit(habitId, name);
+        await renameHabit(habitId, name, writeOptions);
       }).then(({ succeeded, isLatest }) => {
         if (succeeded || !isLatest) return;
         patchHabit({ name: previousName });
         void reload();
       });
     },
-    [habitId, patchHabit, reload, renameHabit, runDetailAction],
+    [habitId, patchHabit, reload, renameHabit, runDetailAction, writeOptions],
   );
   const handleArchive = useCallback(() => {
     if (!claimTerminalMutation()) return;
@@ -281,13 +286,13 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
   );
   const persistDayStatus = useCallback(
     (date: string, status: DayStatus, reason?: string) => {
-      void markDay(habitId, date, status, reason).then(async (succeeded) => {
+      void markDay(habitId, date, status, reason, writeOptions).then(async (succeeded) => {
         if (succeeded) return;
-        setActionError(true);
+        if (writeOptions.shouldPublishError?.() !== true) setActionError(true);
         await reload();
       });
     },
-    [habitId, markDay, reload],
+    [habitId, markDay, reload, writeOptions],
   );
   const handleDayStatusApply = useCallback(
     (command: HabitDetailDayStatusCommand) => {
@@ -307,13 +312,13 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
   );
   const persistDayRemoval = useCallback(
     (date: string) => {
-      void unmarkDay(habitId, date).then(async (succeeded) => {
+      void unmarkDay(habitId, date, writeOptions).then(async (succeeded) => {
         if (succeeded) return;
-        setActionError(true);
+        if (writeOptions.shouldPublishError?.() !== true) setActionError(true);
         await reload();
       });
     },
-    [habitId, reload, unmarkDay],
+    [habitId, reload, unmarkDay, writeOptions],
   );
   // Day tap: toggle done/unmarked
   const handleDayPress = useCallback(
@@ -380,7 +385,7 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
         await updateHabit(habitId, {
           repeatSchedule: schedule,
           startDate: previousStartDate,
-        });
+        }, writeOptions);
       }).then(({ succeeded, isLatest }) => {
         if (succeeded || !isLatest) return;
         void reload(true);
@@ -391,6 +396,7 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
       reload,
       runDetailAction,
       updateHabit,
+      writeOptions,
     ],
   );
   const handleStartDateConfirm = useCallback(
@@ -411,7 +417,7 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
         await updateHabit(habitId, {
           startDate: nextStartDate,
           repeatSchedule: previousSchedule,
-        });
+        }, writeOptions);
       }).then(({ succeeded, isLatest }) => {
         if (succeeded || !isLatest) return;
         void reload(true);
@@ -422,6 +428,7 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
       reload,
       runDetailAction,
       updateHabit,
+      writeOptions,
     ],
   );
   const handleReminderSave = useCallback(
@@ -451,7 +458,7 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
         await updateHabit(habitId, {
           reminderEnabled: nextEnabled,
           reminderTime: nextTime,
-        });
+        }, writeOptions);
       }).then(({ succeeded, isLatest }) => {
         if (succeeded || !isLatest) return;
         patchHabit({
@@ -460,13 +467,11 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
         });
       });
     },
-    [habitId, patchHabit, runDetailAction, updateHabit],
+    [habitId, patchHabit, runDetailAction, updateHabit, writeOptions],
   );
-  const handleBack = useCallback(() => {
-    router.back();
-  }, [router]);
+  const handleBack = useScreenBack();
   const handleReturnHome = useCallback(() => {
-    router.replace("/");
+    router.dismissTo("/");
   }, [router]);
   const handleDescriptionSavePress = useCallback(() => {
     saveDescriptionHandlerRef.current?.();
@@ -598,7 +603,7 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
             </Text>
             <Pressable
               onPress={() => {
-                router.replace("/");
+                router.dismissTo("/");
               }}
               accessibilityRole="button"
               accessibilityLabel={t("common.returnHome")}
@@ -657,6 +662,7 @@ function HabitDetailScreenContent({ habitId }: { habitId: number }) {
           onRepeatPress={handleRepeatPress}
           onStartDatePress={handleStartDatePress}
           onReminderPress={handleReminderPress}
+          rowMinHeight={41}
           disabled={isArchived}
         />
 
@@ -765,7 +771,7 @@ function MissingHabitDetailRoute() {
     [screenBg],
   );
   const handleReturnHome = useCallback(() => {
-    router.replace("/");
+    router.dismissTo("/");
   }, [router]);
   return (
     <>
@@ -784,7 +790,7 @@ function MissingHabitDetailRoute() {
           </Text>
           <Pressable
             onPress={() => {
-              router.replace("/");
+              router.dismissTo("/");
             }}
             accessibilityRole="button"
             accessibilityLabel={t("common.returnHome")}

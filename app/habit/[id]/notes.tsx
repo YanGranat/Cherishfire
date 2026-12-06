@@ -21,8 +21,10 @@ import {
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type ViewToken,
 } from "react-native";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { useTranslation } from "react-i18next";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -35,6 +37,7 @@ import {
   NoteCard,
   type NoteEditorGeometryMetrics,
   type NoteEditorGeometryTargets,
+  type FinishNoteDraft,
 } from "@/features/notes/components/NoteCard";
 import {
   NoteInput,
@@ -51,10 +54,11 @@ import {
   NOTE_EDITOR_VISIBILITY_TOLERANCE_DP as EDITOR_VISIBILITY_TOLERANCE_DP,
 } from "@/features/notes/utils/editor-visibility";
 import { parseHabitRouteId } from "@/domain/habits/route-id";
-import { notesApplication, type NotesSessionNote } from "@/composition/notes";
+import { notesApplication, type NotesPresentationChange, type NotesSessionNote } from "@/composition/notes";
 import { useHabitStore } from "@/stores/habit-store";
 import { NoteEditorSession, type NoteEditorRowOwner } from "@/features/notes/utils/note-editor-session";
 import { UnsavedNotesGuard } from "@/features/notes/components/UnsavedNotesGuard";
+import { useScreenBack } from "@/hooks/useScreenBack";
 interface PageMeasurable {
   measure: (
     callback: (
@@ -69,7 +73,7 @@ interface PageMeasurable {
 }
 interface ActiveEditorSave {
   noteId: number;
-  saveDraft: () => boolean;
+  saveDraft: FinishNoteDraft;
   owner?: NoteEditorRowOwner;
 }
 interface ActiveEditorGeometry {
@@ -126,6 +130,15 @@ function isPageMeasurable(value: unknown): value is PageMeasurable {
     typeof value.measure === "function"
   );
 }
+function isExpectedNoteState(
+  change: NotesPresentationChange,
+  note: NotesSessionNote | undefined,
+): boolean {
+  if (!change.expectedPresent) return note == null;
+  return note != null &&
+    (change.expectedText == null || note.text === change.expectedText) &&
+    (change.expectedUpdatedAt == null || note.updatedAt === change.expectedUpdatedAt);
+}
 // Chronological list (oldest on top), input at bottom,
 // empty state with icon and text.
 const TOP_SCROLL_SETTLE_THRESHOLD_DP = 16;
@@ -153,15 +166,14 @@ export default function NotesRoute() {
 }
 function MissingNotesRoute() {
   const router = useRouter();
+  const goBack = useScreenBack();
   const { t } = useTranslation();
   return (
     <View className="flex-1 bg-background">
       <Header
         title={t("notes.title")}
         showBack
-        onBack={() => {
-          router.back();
-        }}
+        onBack={goBack}
         centerTitle
       />
       <View className="flex-1 items-center justify-center px-xl">
@@ -171,7 +183,7 @@ function MissingNotesRoute() {
         </Text>
         <Pressable
           onPress={() => {
-            router.replace("/");
+            router.dismissTo("/");
           }}
           accessibilityRole="button"
           accessibilityLabel={t("common.returnHome")}
@@ -187,6 +199,9 @@ function MissingNotesRoute() {
 }
 function NotesScreen({ habitId }: { habitId: number }) {
   const router = useRouter();
+  const navigation = useNavigation();
+  const isFocused = useIsFocused();
+  const goBack = useScreenBack();
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const backgroundColor =
@@ -209,6 +224,7 @@ function NotesScreen({ habitId }: { habitId: number }) {
   }
   const habitExists = notesSnapshot.habitExists;
   const [hasComposerDraft, setHasComposerDraft] = useState(false);
+  const [composerDefersCardRecovery, setComposerDefersCardRecovery] = useState(false);
   const isLoading =
     notesSnapshot.habitExists == null &&
     (notesSnapshot.status === "idle" || notesSnapshot.status === "loading");
@@ -299,6 +315,7 @@ function NotesScreen({ habitId }: { habitId: number }) {
     null,
   );
   const activeEditorNoteIdRef = useRef<number | null>(null);
+  const activeEditorOffscreenRef = useRef(false);
   const activeEditorTargetRef = useRef<View | null>(null);
   const activeEditorGeometryRef = useRef<ActiveEditorGeometry | null>(null);
   const editorGeometryFramesRef = useRef(new Map<number, EditorGeometryRun>());
@@ -813,6 +830,8 @@ function NotesScreen({ habitId }: { habitId: number }) {
       },
     );
     const keyboardHiddenSubscription = Keyboard.addListener(hideEvent, () => {
+      // Android can hide the keyboard without a TextInput blur event.
+      noteInputRef.current?.releaseInputFocus();
       setComposerReleasePending(false);
       keyboardTopRef.current = null;
       setKeyboardTop(null);
@@ -871,7 +890,7 @@ function NotesScreen({ habitId }: { habitId: number }) {
     }
   };
   const handleNoteEditingChange = useCallback(
-    (noteId: number, editing: boolean, saveDraft?: () => boolean, owner?: NoteEditorRowOwner) => {
+    (noteId: number, editing: boolean, saveDraft?: FinishNoteDraft, owner?: NoteEditorRowOwner) => {
       if (!editing && owner != null && activeEditorSaveRef.current?.owner !== owner) {
         return false;
       }
@@ -883,14 +902,14 @@ function NotesScreen({ habitId }: { habitId: number }) {
           editorHandoffInProgressRef.current = true;
           try {
             if (previousEditor?.noteId === previousDraft.noteId && previousEditor.owner?.live !== false) {
-              if (!previousEditor.saveDraft()) return false;
+              if (!previousEditor.saveDraft({ discardBlank: activeEditorOffscreenRef.current })) return false;
             } else {
               const trimmed = previousDraft.text.trim();
-              if (!trimmed) return false;
               const previousNote = notesSession.getSnapshot().notes.find(
                 (note) => note.clientMutationId === previousDraft.clientMutationId,
               );
               if (
+                trimmed &&
                 previousNote &&
                 trimmed !== previousNote.text &&
                 !handleSave(previousNote.id, trimmed)
@@ -906,6 +925,7 @@ function NotesScreen({ habitId }: { habitId: number }) {
         activeEditorSaveRef.current = { noteId, saveDraft, owner };
         shouldScrollToNewNoteRef.current = false;
         activeEditorNoteIdRef.current = noteId;
+        activeEditorOffscreenRef.current = false;
         activeEditorTargetRef.current = null;
         clearTopScrollSettleTimer();
       } else if (activeEditorNoteIdRef.current === noteId) {
@@ -965,6 +985,15 @@ function NotesScreen({ habitId }: { habitId: number }) {
       handleNoteEditingChange,
     ],
   );
+  const handleNoteListViewabilityChange = useCallback(
+    ({ changed }: { changed: ViewToken<NotesSessionNote>[] }) => {
+      const activeNoteId = activeEditorNoteIdRef.current;
+      if (activeNoteId == null) return;
+      const editor = changed.find(({ item }) => item.id === activeNoteId);
+      if (editor) activeEditorOffscreenRef.current = !editor.isViewable;
+    },
+    [],
+  );
   useLayoutEffect(() => {
     editorSession.reconcile(noteList);
     const activeNoteId = activeEditorNoteIdRef.current;
@@ -1019,6 +1048,20 @@ function NotesScreen({ habitId }: { habitId: number }) {
     },
     [notesSession, notesSnapshot.generation],
   );
+  const canApplyCardRecovery = useCallback((note: NotesSessionNote, sequence: number) => {
+    if (!navigation.isFocused()) return false;
+    const activeNoteId = activeEditorNoteIdRef.current;
+    if (activeNoteId == null ? noteInputRef.current?.defersCardRecovery() : activeNoteId !== note.id) return false;
+    const current = notesSession.getSnapshot();
+    if (current.generation !== editorSession.generation || current.habitExists !== true) return false;
+    const recovery = current.presentationChanges.find((change) =>
+      change.sequence === sequence && change.kind === "rollback" &&
+      change.clientMutationId === note.clientMutationId && change.recoveryText != null,
+    );
+    if (!recovery || !isExpectedNoteState(recovery, note)) return false;
+    const currentNote = current.notes.find((candidate) => candidate.clientMutationId === recovery.clientMutationId);
+    return isExpectedNoteState(recovery, currentNote);
+  }, [editorSession, navigation, notesSession]);
   const renderNote = useCallback(
     ({ item }: ListRenderItemInfo<NotesSessionNote>) => (
       <NoteCard
@@ -1031,7 +1074,13 @@ function NotesScreen({ habitId }: { habitId: number }) {
         onEditorUnmount={handleNoteEditorUnmount}
         onEditorReady={handleNoteEditorReady}
         onEditorGeometry={handleNoteEditorGeometry}
-        recoveryDraft={noteRecoveryDrafts.get(item.id) ?? null}
+        recoveryDraft={
+          isFocused && (editingNoteIds.has(item.id) ||
+          (editingNoteIds.size === 0 && !composerDefersCardRecovery))
+            ? noteRecoveryDrafts.get(item.id) ?? null
+            : null
+        }
+        canApplyRecovery={canApplyCardRecovery}
         onRecoveryApplied={handleRecoveryApplied}
       />
     ),
@@ -1044,6 +1093,10 @@ function NotesScreen({ habitId }: { habitId: number }) {
       handleSave,
       handleRecoveryApplied,
       editorSession,
+      editingNoteIds,
+      isFocused,
+      composerDefersCardRecovery,
+      canApplyCardRecovery,
       noteRecoveryDrafts,
     ],
   );
@@ -1118,14 +1171,7 @@ function NotesScreen({ habitId }: { habitId: number }) {
       const currentNote = noteList.find(
         (note) => note.clientMutationId === change.clientMutationId,
       );
-      const expectedStateIsVisible = change.expectedPresent
-        ? currentNote != null &&
-          (change.expectedText == null ||
-            currentNote.text === change.expectedText) &&
-          (change.expectedUpdatedAt == null ||
-            currentNote.updatedAt === change.expectedUpdatedAt)
-        : currentNote == null;
-      if (!expectedStateIsVisible) continue;
+      if (!isExpectedNoteState(change, currentNote)) continue;
       const recovery = {
         sequence: change.sequence,
         text: change.recoveryText,
@@ -1154,9 +1200,7 @@ function NotesScreen({ habitId }: { habitId: number }) {
       <Header
         title={t("notes.title")}
         showBack
-        onBack={() => {
-          router.back();
-        }}
+        onBack={goBack}
         centerTitle
       />
 
@@ -1168,7 +1212,7 @@ function NotesScreen({ habitId }: { habitId: number }) {
           </Text>
           <Pressable
             onPress={() => {
-              router.replace("/");
+              router.dismissTo("/");
             }}
             accessibilityRole="button"
             accessibilityLabel={t("common.returnHome")}
@@ -1261,6 +1305,7 @@ function NotesScreen({ habitId }: { habitId: number }) {
           onMomentumScrollBegin={handleNotesMomentumScrollBegin}
           onMomentumScrollEnd={handleNotesMomentumScrollEnd}
           onLayout={handleNoteListLayout}
+          onViewableItemsChanged={handleNoteListViewabilityChange}
           scrollEventThrottle={16}
           renderItem={renderNote}
           contentContainerStyle={NOTE_LIST_CONTENT_STYLE}
@@ -1277,6 +1322,7 @@ function NotesScreen({ habitId }: { habitId: number }) {
           keyboardVisible={keyboardVisible}
           extraKeyboardLift={composerKeyboardLift}
           onDirtyChange={setHasComposerDraft}
+          onCardRecoveryDeferralChange={setComposerDefersCardRecovery}
         />
       ) : null}
 

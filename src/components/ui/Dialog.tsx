@@ -168,6 +168,11 @@ export function Dialog({
     (isDarkTheme ? palette.menuSurface : palette.surfaceElevated);
   const cancelAction =
     actions.find((action) => action.role === "cancel") ?? null;
+  const requestCancel = () => {
+    if (!cancelAction || cancelAction.disabled) return false;
+    cancelAction.onPress();
+    return true;
+  };
   const isAboutVariant = variant === "about";
   return (
     <AppModal
@@ -183,14 +188,12 @@ export function Dialog({
         }
         onDismiss?.();
       }}
-      onRequestClose={() => {
-        if (!cancelAction || cancelAction.disabled) return false;
-        cancelAction.onPress();
-        return true;
-      }}
+      onRequestClose={requestCancel}
     >
       <Pressable
         ref={rootRef}
+        accessible={false}
+        focusable={false}
         onLayout={() => {
           const root = rootRef.current;
           const measurement = ++rootMeasurementRef.current;
@@ -206,18 +209,17 @@ export function Dialog({
         }}
         className="flex-1"
         style={{ backgroundColor: scrimColor }}
-        onPress={() => {
-          if (!cancelAction || cancelAction.disabled) {
-            return;
-          }
-          cancelAction.onPress();
-        }}
+        onPress={requestCancel}
       >
         <View
           pointerEvents="box-none"
           style={{ height: viewportHeight, alignItems: "center", justifyContent: "center" }}
         >
         <Pressable
+          accessible={false}
+          focusable={false}
+          accessibilityViewIsModal
+          onAccessibilityEscape={cancelAction && !cancelAction.disabled ? requestCancel : undefined}
           onLayout={onContentLayout}
           onPress={(event) => {
             event.stopPropagation();
@@ -260,6 +262,7 @@ export function Dialog({
               ]}
             >
               <Text
+                accessibilityRole="header"
                 className="text-lg font-semibold mb-sm"
                 style={[
                   { color: palette.primary },

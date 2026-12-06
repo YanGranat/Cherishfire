@@ -23,6 +23,8 @@ import {
   expectedStatisticsEquivalenceHashes,
   statisticsEquivalenceFixtures,
 } from "./fixtures/statistics-equivalence-fixtures";
+import { loadSourceCallableForAudit } from "./fixtures/load-source-callable-for-audit";
+import { isCompletedDayStatus } from "../src/types/habit";
 import type { ArchivePeriod, DayRecord, DayStatus, Habit, RepeatSchedule, ScheduleHistoryEntry } from "../src/types/habit";
 
 const completed = new Set<DayStatus>(["done", "minimum", "maximum"]);
@@ -40,17 +42,29 @@ function reference(
     dates.push(dateAt(day));
   }
   const statusByDate = new Map(records.map((record) => [record.date, record.status]));
+  const closesActiveSegment = (date: string) => archives.some((period) =>
+    period.archivedDate === date &&
+    (period.restoredAt == null || (period.restoredDate != null && date < period.restoredDate)));
   let current = 0;
   let best = 0;
   for (const date of dates) {
-    if (isDateInArchiveHistory(date, archives)) { current = 0; continue; }
-    if (!isHabitScheduledForDate(schedule, start, date, records, history)) continue;
     const status = statusByDate.get(date);
+    if (isDateInArchiveHistory(date, archives)) {
+      if (closesActiveSegment(date) && status && completed.has(status) &&
+        isHabitScheduledForDate(schedule, start, date, records, history)) {
+        best = Math.max(best, current + 1);
+      }
+      current = 0;
+      continue;
+    }
+    if (!isHabitScheduledForDate(schedule, start, date, records, history)) continue;
     if (status && completed.has(status)) current += 1;
     else if (status !== "skipped" && !(date === end && status == null)) current = 0;
     best = Math.max(best, current);
   }
-  const total = records.filter((record) => completed.has(record.status) && !isDateInArchiveHistory(record.date, archives)).length;
+  const total = records.filter((record) =>
+    completed.has(record.status) &&
+    (!isDateInArchiveHistory(record.date, archives) || closesActiveSegment(record.date))).length;
   return { current, best, total };
 }
 
@@ -307,6 +321,64 @@ function runCases() {
   assert.deepEqual(calculateStreakStats(continuous, { type: "daily" }, "2026-04-10", [], undefined, "2026-04-30"), { current: 21, best: 21, total: 21 });
   assert.equal(calculateCurrentStreak(continuous, { type: "daily" }, "2026-04-10", [], undefined, "2026-04-30"), 21);
   assert.equal(calculateCurrentStreak(continuous, { type: "daily" }, "2026-05-01", [], undefined, "2026-04-30"), 0);
+  const streakSource = readFileSync(resolve(import.meta.dirname, "../src/domain/habits/streak.ts"), "utf8");
+  let materializedDates = 0;
+  const environment = {
+    ...scheduleModule,
+    ...archivePeriodsModule,
+    isCompletedDayStatus,
+    createScheduleDateFactsFromDayNumber(day: number) {
+      materializedDates += 1;
+      assert.ok(materializedDates <= 12, "a sparse streak must not enumerate inactive centuries");
+      return scheduleModule.createScheduleDateFactsFromDayNumber(day);
+    },
+  };
+  const getCompletedDayNumbers = loadSourceCallableForAudit<
+    (statuses: ReadonlyMap<string, DayStatus>, from: string, through: string) => number[]
+  >(streakSource, "getCompletedDayNumbers", environment);
+  const longSparseStreak = loadSourceCallableForAudit<typeof calculateStreakStats>(
+    streakSource, "calculateStreakStats", { ...environment, getCompletedDayNumbers },
+  );
+  const isolatedRecords = [
+    record("0011-03-21", "done", 1),
+    record("2036-07-03", "minimum", 2),
+    record("2036-07-04", "maximum", 3),
+  ];
+  assert.deepEqual(
+    { ...longSparseStreak(isolatedRecords, { type: "daily" }, "0001-01-01", [], undefined, "2036-07-05") },
+    { current: 2, best: 2, total: 3 },
+  );
+  const pauseAfterCompletion = [{
+    archivedAt: 1, restoredAt: 2, archivedDate: "2036-07-04", restoredDate: "2036-07-05",
+  }];
+  const runArchivedCompletion = (calculate: typeof calculateStreakStats) => assert.deepEqual(
+    { ...calculate(isolatedRecords, { type: "daily" }, "0011-03-21", pauseAfterCompletion, undefined, "2036-07-05") },
+    { current: 0, best: 2, total: 3 },
+    "the first paused day must close rather than truncate the previous streak",
+  );
+  runArchivedCompletion(calculateStreakStats);
+  const discardArchiveCompletion = loadSourceCallableForAudit<typeof calculateStreakStats>(
+    streakSource,
+    "calculateStreakStats",
+    { ...environment, getCompletedDayNumbers, hasCompletionOnArchiveDay: () => false },
+  );
+  materializedDates = 0;
+  assert.throws(
+    () => runArchivedCompletion(discardArchiveCompletion),
+    /the first paused day must close rather than truncate/,
+  );
+  const scanFromStart = loadSourceCallableForAudit<typeof calculateStreakStats>(
+    streakSource.replace(
+      "let day = completions[0]",
+      "let day = createScheduleDateFacts(firstDate).civilDayNumber",
+    ).replace("if (tempStreak === 0) {", "if (false) {"),
+    "calculateStreakStats", { ...environment, getCompletedDayNumbers },
+  );
+  materializedDates = 0;
+  assert.throws(
+    () => scanFromStart(isolatedRecords, { type: "daily" }, "0001-01-01", [], undefined, "2036-07-05"),
+    /must not enumerate inactive centuries/,
+  );
   const leapYearZero = [record("0000-02-28", "done", 1), record("0000-02-29", "done", 2), record("0000-03-01", "done", 3)];
   assert.deepEqual(calculateStreakStats(leapYearZero, { type: "daily" }, "0000-02-28", [], undefined, "0000-03-01"), { current: 3, best: 3, total: 3 });
   const normalizedCivilArchive = normalizeArchiveHistory([{
@@ -339,10 +411,10 @@ function runCases() {
   assert.equal(isHabitScheduledForDate({ type: "weekdays", days: [5] }, "2011-12-28", "2011-12-30"), true);
   assert.equal(isHabitScheduledForDate({ type: "interval", every: 2 }, "2011-12-28", "2011-12-30"), true);
   const upperBoundary = [record("9999-12-30", "done", 1), record("9999-12-31", "done", 2)];
-  assert.equal(isHabitScheduledForDate(anchoredInterval, "9999-12-30", "9999-12-31", upperBoundary), false);
-  assert.equal(createHabitScheduleMatcher(anchoredInterval, "9999-12-30", upperBoundary)("9999-12-31"), false);
-  assert.deepEqual(calculateStreakStats(upperBoundary, anchoredInterval, "9999-12-30", [], undefined, "9999-12-31"), { current: 1, best: 1, total: 2 });
-  assert.equal(calculateCurrentStreak(upperBoundary, anchoredInterval, "9999-12-30", [], undefined, "9999-12-31"), 1);
+  assert.equal(isHabitScheduledForDate(anchoredInterval, "9999-12-30", "9999-12-31", upperBoundary), true);
+  assert.equal(createHabitScheduleMatcher(anchoredInterval, "9999-12-30", upperBoundary)("9999-12-31"), true);
+  assert.deepEqual(calculateStreakStats(upperBoundary, anchoredInterval, "9999-12-30", [], undefined, "9999-12-31"), { current: 2, best: 2, total: 2 });
+  assert.equal(calculateCurrentStreak(upperBoundary, anchoredInterval, "9999-12-30", [], undefined, "9999-12-31"), 2);
   const statisticsHabit: Habit = {
     id: 1,
     name: "Daily",

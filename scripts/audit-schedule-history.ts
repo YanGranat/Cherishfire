@@ -33,11 +33,12 @@ import {
   WEEKDAY_SHORT_KEYS,
 } from "../src/features/habits/presentation/repeat-labels";
 import { calculateStreakStats } from "../src/domain/habits/streak";
+import { resolveHomeDataPresentation } from "../src/features/habits/presentation/home-snapshot";
 import { normalizeIntervalDraft } from "../src/features/habit-form/utils/repeat-interval";
 import { planHabitScheduleEdit } from "../src/domain/habits/schedule-edit";
 import {
   getStreakCacheSizeForAudit,
-  MAX_STREAK_CACHE_ENTRIES,
+  DEFAULT_STREAK_CACHE_CAPACITY,
   peekStreakStats,
   prepareStreakStats,
   resetStreakCacheForAudit,
@@ -756,6 +757,34 @@ assert.deepEqual(
   { current: 2, best: 2, total: 2 },
 );
 
+const backfilledRecords = [
+  { ...completionRecords[0], date: "2031-03-06" },
+  { ...completionRecords[1], date: "2031-03-07" },
+];
+for (const status of ["done", "minimum", "maximum", "skipped", "failure"] as const) {
+  const records = [backfilledRecords[0], { ...backfilledRecords[1], status }];
+  const earlierMarkMustNotHideLaterCompletion = status !== "skipped" && status !== "failure";
+  assert.equal(
+    isHabitScheduledForDate(completionInterval, "2031-03-01", "2031-03-07", records),
+    earlierMarkMustNotHideLaterCompletion,
+  );
+  assert.equal(
+    createHabitScheduleMatcher(completionInterval, "2031-03-01", records)("2031-03-07"),
+    earlierMarkMustNotHideLaterCompletion,
+  );
+}
+assert.deepEqual(
+  partitionRecordsForScheduleVersion(
+    backfilledRecords,
+    completionInterval,
+    "2031-03-01",
+    "2031-03-01",
+    false,
+  ),
+  { kept: [backfilledRecords[0]], removed: [backfilledRecords[1]] },
+  "strict start-date revalidation must not retain the out-of-plan completion",
+);
+
 const streakCacheHabit: Habit = {
   id: 71,
   name: "Cached",
@@ -828,7 +857,7 @@ assert.equal(
   null,
   "schedule changes must invalidate a prepared detail streak",
 );
-for (let index = 0; index < MAX_STREAK_CACHE_ENTRIES + 4; index += 1) {
+for (let index = 0; index < DEFAULT_STREAK_CACHE_CAPACITY + 4; index += 1) {
   prepareStreakStats(
     { ...streakCacheHabit, id: 1_000 + index },
     [],
@@ -837,7 +866,7 @@ for (let index = 0; index < MAX_STREAK_CACHE_ENTRIES + 4; index += 1) {
 }
 assert.equal(
   getStreakCacheSizeForAudit(),
-  MAX_STREAK_CACHE_ENTRIES,
+  DEFAULT_STREAK_CACHE_CAPACITY,
   "habit-detail streak prewarm must remain strictly bounded",
 );
 
@@ -1200,9 +1229,15 @@ assert.match(
 );
 assert.match(
   homeScreen,
-  /!isInteractiveDayLoaded \|\|[\s\S]{0,40}!allDayRecordsLoaded \? \(/,
+  /resolveHomeDataPresentation\(\{[\s\S]{0,130}allHabitsLoaded,[\s\S]{0,90}allDayRecordsLoaded,[\s\S]{0,90}isInteractiveDayLoaded/,
   "Home must keep one coherent loading presentation until history-dependent rows are trustworthy",
 );
+for (const unavailable of ["allHabitsLoaded", "allDayRecordsLoaded", "isInteractiveDayLoaded"] as const) {
+  const ready = { allHabitsLoaded: true, allDayRecordsLoaded: true, isInteractiveDayLoaded: true };
+  assert.equal(resolveHomeDataPresentation({ ...ready, [unavailable]: false, loadFailed: false }), "loading");
+  assert.equal(resolveHomeDataPresentation({ ...ready, [unavailable]: false, loadFailed: true }), "error");
+  assert.equal(resolveHomeDataPresentation({ ...ready, loadFailed: true }), "content");
+}
 assert.match(repeatSheet, /intervalInputRef/);
 assert.match(
   repeatSheet,

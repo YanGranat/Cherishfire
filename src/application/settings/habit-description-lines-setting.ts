@@ -63,13 +63,17 @@ export function parsePersistedDescriptionLines(
   rows: Iterable<PersistedDescriptionLinesRow>,
 ): ReadonlyMap<number, number> {
   const values = new Map<number, number>();
+  const canonicalIds = new Set<number>();
   for (const row of rows) {
     const habitId = getDescriptionLinesSettingHabitId(row.key);
     if (habitId == null) continue;
+    const canonical = row.key === getDescriptionLinesSettingKey(habitId);
+    if (!canonical && canonicalIds.has(habitId)) continue;
     try {
       const parsed = JSON.parse(row.value) as unknown;
       if (!isValidDescriptionLinesValue(parsed)) continue;
       values.set(habitId, clampDescriptionVisibleLines(parsed));
+      if (canonical) canonicalIds.add(habitId);
     } catch {
       // Optional UI state with invalid JSON falls back to the default height.
     }

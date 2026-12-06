@@ -18,7 +18,7 @@ import {
   useVisualEffectiveMode,
   useVisualColorScheme,
 } from "@/components/ScreenPreferencesBoundary";
-import type { Note } from "@/types/note";
+import type { NotesSessionNote } from "@/composition/notes";
 import { formatLocalizedDate } from "@/utils/date";
 import { radii } from "@/theme/tokens";
 import { mergeRecoveredDraft } from "@/utils/recovered-draft";
@@ -48,20 +48,25 @@ export interface NoteEditorGeometryMetrics {
   selectionStart: number | null;
   selectionEnd: number | null;
 }
+export type FinishNoteDraft = (options?: {
+  dismissFocus?: boolean;
+  discardBlank?: boolean;
+}) => boolean;
 interface NoteCardProps {
-  note: Note & { clientMutationId: string };
+  note: NotesSessionNote;
   editorSession: NoteEditorSession;
   recoveryDraft?: {
     sequence: number;
     text: string;
   } | null;
+  canApplyRecovery?: (note: NotesSessionNote, sequence: number) => boolean;
   onRecoveryApplied?: (id: number, sequence: number) => void;
   onSave: (id: number, text: string) => boolean;
   onDelete: (id: number) => void;
   onEditingChange?: (
     id: number,
     editing: boolean,
-    saveDraft?: () => boolean,
+    saveDraft?: FinishNoteDraft,
     owner?: NoteEditorRowOwner,
   ) => boolean | void;
   onEditorUnmount?: (id: number, clientMutationId: string, owner: NoteEditorRowOwner) => void;
@@ -100,6 +105,7 @@ function NoteCardComponent({
   note,
   editorSession,
   recoveryDraft,
+  canApplyRecovery,
   onRecoveryApplied,
   onSave,
   onDelete,
@@ -290,10 +296,14 @@ function NoteCardComponent({
     onEditingChange?.(note.id, false, undefined, editorOwner);
     setEditing(false);
   }, [editorOwner, editorSession, note.clientMutationId, note.id, onEditingChange]);
-  const saveForEditorHandoff = React.useCallback((dismissFocus = false) => {
+  const finishDraft: FinishNoteDraft = React.useCallback(({ dismissFocus = false, discardBlank = false } = {}) => {
     if (!editingRef.current) return true;
     const trimmed = draftTextRef.current.trim();
     if (!trimmed) {
+      if (discardBlank) {
+        leaveEditing(dismissFocus);
+        return true;
+      }
       inputRef.current?.focus();
       return false;
     }
@@ -310,7 +320,7 @@ function NoteCardComponent({
     (initialDraft = note.text, placeCursorAtEnd = false): boolean => {
       if (!editorOwner.live) return false;
       if (editingRef.current) return true;
-      const accepted = onEditingChange?.(note.id, true, saveForEditorHandoff, editorOwner);
+      const accepted = onEditingChange?.(note.id, true, finishDraft, editorOwner);
       if (accepted === false) {
         return false;
       }
@@ -356,14 +366,14 @@ function NoteCardComponent({
       note.id,
       note.text,
       onEditingChange,
-      saveForEditorHandoff,
+      finishDraft,
       updateDraftAvailability,
     ],
   );
   useLayoutEffect(() => {
     if (initialDraft == null || !editingRef.current) return;
-    onEditingChange?.(note.id, true, saveForEditorHandoff, editorOwner);
-  }, [editorOwner, initialDraft, note.id, onEditingChange, saveForEditorHandoff]);
+    onEditingChange?.(note.id, true, finishDraft, editorOwner);
+  }, [editorOwner, finishDraft, initialDraft, note.id, onEditingChange]);
   useEffect(
     () => () => {
       cancelGeometryFrame();
@@ -376,6 +386,9 @@ function NoteCardComponent({
     if (recoveryDraft.sequence <= appliedRecoverySequenceRef.current) {
       return;
     }
+    if (canApplyRecovery?.(note, recoveryDraft.sequence) === false) return;
+    const activeDraft = editorSession.getActiveDraft();
+    if (activeDraft && activeDraft.clientMutationId !== note.clientMutationId) return;
     const nextDraft = mergeRecoveredDraft(
       recoveryDraft.text,
       draftTextRef.current,
@@ -419,7 +432,7 @@ function NoteCardComponent({
       onRecoveryApplied?.(note.id, recoveryDraft.sequence);
       return;
     }
-  }, [editing, editorOwner, editorSession, enterEditing, note.clientMutationId, note.id, note.text, onRecoveryApplied, publishEditorGeometry, queueEditorGeometry, recoveryDraft, updateDraftAvailability]);
+  }, [canApplyRecovery, editing, editorOwner, editorSession, enterEditing, note, onRecoveryApplied, publishEditorGeometry, queueEditorGeometry, recoveryDraft, updateDraftAvailability]);
   const handleEditorFocus = () => {
     if (!editorOwner.live || !editingRef.current) return;
     if (initialEndSelectionPendingRef.current && inputRef.current != null) {
@@ -491,7 +504,7 @@ function NoteCardComponent({
   const handleEditPress = () => {
     if (!editorOwner.live) return;
     if (editing) {
-      saveForEditorHandoff(true);
+      finishDraft({ dismissFocus: true });
       return;
     }
     enterEditing(note.text, true);

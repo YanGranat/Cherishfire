@@ -17,6 +17,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { PortalProvider } from "@gorhom/portal";
 import { useAppDatabaseMigrations } from "@/platform/database/use-app-database-migrations";
+import { releaseAndroidLaunchSplashAfterLayout } from "@/platform/startup/android-launch-splash";
 import { useSettingsStore } from "@/stores/settings-store";
 import {
   refreshReminderNotificationTimezone,
@@ -40,6 +41,8 @@ import {
   useVisualEffectiveMode,
 } from "@/components/ScreenPreferencesBoundary";
 
+export const unstable_settings = { anchor: "index" };
+
 function AppChromeBoundary({ children }: { children: React.ReactNode }) {
   const theme = useSettingsStore((state) => state.theme);
   const systemColorScheme = useNativeColorMode();
@@ -55,7 +58,10 @@ function AppChromeBoundary({ children }: { children: React.ReactNode }) {
     setAndroidNavigationBarTheme(isDarkTheme);
   }, [isDarkTheme]);
   return (
-    <View style={{ flex: 1, backgroundColor: stackBackgroundColor }}>
+    <View
+      onLayout={releaseAndroidLaunchSplashAfterLayout}
+      style={{ flex: 1, backgroundColor: stackBackgroundColor }}
+    >
       <StatusBar style={isDarkTheme ? "light" : "dark"} />
       {children}
     </View>
@@ -101,7 +107,7 @@ function AppContent() {
           sceneState?.stale === false &&
           scene?.name === "index" &&
           scene.state == null;
-        if (!homeAlreadyMounted) router.replace("/");
+        if (!homeAlreadyMounted) router.dismissTo("/");
       }),
     [navigationRef, router],
   );
@@ -160,6 +166,7 @@ function StartupState({
     <>
       <StatusBar style={isDarkTheme ? "light" : "dark"} />
       <View
+        onLayout={error ? releaseAndroidLaunchSplashAfterLayout : undefined}
         style={{
           flex: 1,
           alignItems: "center",
@@ -227,6 +234,9 @@ function MigratedApp({ onRetry }: { onRetry: () => void }) {
         // Best-effort module preparation must not hold the startup screen.
         runWhenUiIsIdle(() => {
           void warmupHabitReminders();
+          void import("@/composition/data-transfer")
+            .then(({ removeExpiredExportFiles }) => removeExpiredExportFiles())
+            .catch(() => undefined);
         });
       }
     })();

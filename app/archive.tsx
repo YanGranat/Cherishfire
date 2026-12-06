@@ -6,6 +6,7 @@ import React, {
   useState,
 } from "react";
 import { useNavigationIntentGate } from "@/hooks/useNavigationIntentGate";
+import { useScreenOwnedHabitErrors } from "@/hooks/useScreenOwnedHabitErrors";
 import {
   ActivityIndicator,
   Pressable,
@@ -31,6 +32,7 @@ const ARCHIVE_LIST_CONTENT_STYLE = { paddingTop: 8 };
 export default function ArchiveScreen() {
   const router = useRouter();
   const runNavigationIntent = useNavigationIntentGate();
+  const writeOptions = useScreenOwnedHabitErrors();
   const { t } = useTranslation();
   const restoreHabits = useHabitStore((s) => s.restoreHabits);
   const deleteHabits = useHabitStore((s) => s.deleteHabits);
@@ -53,7 +55,7 @@ export default function ArchiveScreen() {
   const loadArchive = useCallback(async () => {
     setLoadError(false);
     try {
-      await loadHabits();
+      await loadHabits({ publishError: false });
       if (!useHabitStore.getState().allHabitsLoaded) {
         setLoadError(true);
       }
@@ -73,15 +75,15 @@ export default function ArchiveScreen() {
       setPendingHabitId(id);
       setActionError(false);
       try {
-        await restoreHabits([id]);
+        await restoreHabits([id], writeOptions);
       } catch {
-        setActionError(true);
+        if (writeOptions.shouldPublishError?.() !== true) setActionError(true);
       } finally {
         archiveMutationBusyRef.current = false;
         setPendingHabitId(null);
       }
     },
-    [restoreHabits],
+    [restoreHabits, writeOptions],
   );
   const handleDeleteRequest = useCallback((id: number) => {
     setDeleteDialog({
@@ -129,13 +131,13 @@ export default function ArchiveScreen() {
     ],
   );
   const handleDelete = async (id: number) => {
-    await deleteHabits([id]);
+    await deleteHabits([id], writeOptions);
   };
   const handleRestoreAll = async () => {
-    await restoreHabits(archivedHabits.map((habit) => habit.id));
+    await restoreHabits(archivedHabits.map((habit) => habit.id), writeOptions);
   };
   const handleDeleteAll = async () => {
-    await deleteHabits(archivedHabits.map((habit) => habit.id));
+    await deleteHabits(archivedHabits.map((habit) => habit.id), writeOptions);
   };
   const confirmAction = async () => {
     if (archiveMutationBusyRef.current) {
@@ -156,7 +158,7 @@ export default function ArchiveScreen() {
         await handleRestoreAll();
       }
     } catch {
-      setActionError(true);
+      if (writeOptions.shouldPublishError?.() !== true) setActionError(true);
     } finally {
       archiveMutationBusyRef.current = false;
       setIsApplyingDialogAction(false);

@@ -378,7 +378,7 @@ function auditSettingsSceneSurfaces(
       "src/features/settings/components/SettingsScreenShell.tsx",
       {
         react,
-        "expo-router": { useRouter: () => ({ back: () => undefined }) },
+        "@/hooks/useScreenBack": { useScreenBack: () => () => undefined },
         "@/components/layout/Header": { Header: "Header" },
         "@/components/layout/ScreenWrapper": { ScreenWrapper: "ScreenWrapper" },
         "@/components/ScreenPreferencesBoundary": {
@@ -483,7 +483,7 @@ function auditFab(transform?: (source: string) => string): void {
   }>(
     "src/components/ui/FAB.tsx",
     {
-      react,
+      react: { ...react, memo: <T>(component: T) => component },
       "react-native": { Pressable: "Pressable" },
       "@expo/vector-icons/Entypo": "Entypo",
       "react-native-reanimated": {

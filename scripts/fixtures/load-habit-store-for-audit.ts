@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import ts from "typescript";
 import type { HabitPersistenceApplication } from "../../src/application/habits/habit-persistence";
 import type { NotesApplication } from "../../src/application/notes/notes-application";
-import { startArchivePeriod } from "../../src/domain/habits/archive-periods";
+import { startHabitArchive } from "../../src/domain/habits/archive-periods";
 import { planHabitScheduleEdit } from "../../src/domain/habits/schedule-edit";
 import type { DayRecord, Habit } from "../../src/types/habit";
 
@@ -323,8 +323,7 @@ export class AuditHabitPersistence {
     const archived: Habit = {
       ...existing,
       isArchived: true,
-      archivedAt: now,
-      archiveHistory: startArchivePeriod(existing.archiveHistory, now),
+      ...startHabitArchive(existing.archiveHistory, now),
       updatedAt: now,
     };
     this.habits[index] = archived;

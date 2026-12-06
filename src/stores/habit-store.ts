@@ -21,7 +21,7 @@ import type {
   UpdateHabitInput,
 } from "@/types/habit";
 import { areRepeatSchedulesEqual } from "@/types/habit";
-import { calculateCurrentStreak } from "@/domain/habits/streak";
+import { calculateCurrentStreak, haveSameStreakInputs } from "@/domain/habits/streak";
 import { projectHabitDayRecordsForDate } from "@/domain/habits/day-record-projection";
 import { planHabitScheduleEdit } from "@/domain/habits/schedule-edit";
 import {
@@ -40,7 +40,7 @@ import {
 import {
   closeArchivePeriod,
   isHabitTrackingActiveOnDate,
-  startArchivePeriod,
+  startHabitArchive,
 } from "@/domain/habits/archive-periods";
 import {
   assignDisplayOrdersAroundArchivedSlots,
@@ -87,10 +87,15 @@ let latestReorderWriteSequence = 0;
 let nextOptimisticHabitId = -1;
 let nextHabitErrorRevision = 0;
 const pendingOptimisticHabitIds = new Set<number>();
-function createHabitErrorUpdate(message: string): {
+export interface HabitMutationOptions {
+  shouldPublishError?: () => boolean;
+}
+
+function createHabitErrorUpdate(message: string, options?: HabitMutationOptions): {
   error: string;
   errorRevision: number;
-} {
+} | Record<string, never> {
+  if (options?.shouldPublishError?.() === false) return {};
   nextHabitErrorRevision += 1;
   return { error: message, errorRevision: nextHabitErrorRevision };
 }
@@ -157,7 +162,12 @@ let habitByIdCache = new Map<number, Habit>();
 let streakCacheHabitsRef: Habit[] | null = null;
 let streakCacheAllRecordsRef: DayRecord[] | null = null;
 let streakCacheEvaluationDate: string | null = null;
-let streakMapCache = new Map<number, number>();
+interface HomeStreakEntry {
+  habit: Habit;
+  records: DayRecord[];
+  current: number;
+}
+let streakMapCache = new Map<number, HomeStreakEntry>();
 let recordsByHabitCacheRecordsRef: DayRecord[] | null = null;
 let recordsByHabitCache = new Map<number, DayRecord[]>();
 let archivedHabitsCacheAllRef: Habit[] | null = null;
@@ -174,6 +184,8 @@ function resetDerivedCaches(): void {
   allDayRecordsByDateCache = {};
   dayRecordOverlays.clear();
   dayRecordsHotCacheOrder = [];
+  streakMapCache.clear();
+  streakCacheEvaluationDate = null;
   invalidateViewModelCachesForChange("reset");
 }
 function dayRecordOverlayKey(habitId: number, date: string): string {
@@ -242,8 +254,6 @@ function invalidateViewModelCaches(
   if (invalidated.has("streaks")) {
     streakCacheHabitsRef = null;
     streakCacheAllRecordsRef = null;
-    streakCacheEvaluationDate = null;
-    streakMapCache = new Map<number, number>();
   }
   if (invalidated.has("records-by-habit")) {
     recordsByHabitCacheRecordsRef = null;
@@ -501,7 +511,7 @@ function ensureHabitByIdMap(habitsList: Habit[]): Map<number, Habit> {
 function ensureStreakMap(
   habitsList: Habit[],
   allRecords: DayRecord[],
-): Map<number, number> {
+): Map<number, HomeStreakEntry> {
   const evaluationDate = format(new Date(), "yyyy-MM-dd");
   if (
     streakCacheHabitsRef === habitsList &&
@@ -510,24 +520,31 @@ function ensureStreakMap(
   ) {
     return streakMapCache;
   }
-  streakCacheHabitsRef = habitsList;
-  streakCacheAllRecordsRef = allRecords;
-  streakCacheEvaluationDate = evaluationDate;
+  const canReuseEntries = streakCacheEvaluationDate === evaluationDate;
   const nextMap = (() => {
-    const result = new Map<number, number>();
+    const result = new Map<number, HomeStreakEntry>();
     for (const habit of habitsList) {
+      const records = getHabitDayRecordsForState({ allDayRecords: allRecords }, habit.id);
+      const previous = canReuseEntries ? streakMapCache.get(habit.id) : undefined;
+      if (previous && haveSameStreakInputs(previous.habit, habit, previous.records, records)) {
+        result.set(habit.id, previous);
+        continue;
+      }
       const current = calculateCurrentStreak(
-        getHabitDayRecordsForState({ allDayRecords: allRecords }, habit.id),
+        records,
         habit.repeatSchedule,
         habit.startDate,
         habit.archiveHistory,
         habit.scheduleHistory,
         evaluationDate,
       );
-      result.set(habit.id, current);
+      result.set(habit.id, { habit, records, current });
     }
     return result;
   })();
+  streakCacheHabitsRef = habitsList;
+  streakCacheAllRecordsRef = allRecords;
+  streakCacheEvaluationDate = evaluationDate;
   streakMapCache = nextMap;
   return streakMapCache;
 }
@@ -559,7 +576,7 @@ function advanceStreakCacheForHabit(
     habit.scheduleHistory,
     evaluationDate,
   );
-  nextMap.set(habitId, current);
+  nextMap.set(habitId, { habit, records: nextHabitRecords, current });
   streakCacheHabitsRef = habitsList;
   streakCacheAllRecordsRef = nextRecords;
   streakMapCache = nextMap;
@@ -591,7 +608,7 @@ function advanceDayListSnapshotCacheForDayMutation(params: {
   ) {
     return;
   }
-  const currentStreak = streakMapCache.get(habitId) ?? 0;
+  const currentStreak = streakMapCache.get(habitId)?.current ?? 0;
   for (const [cacheKey, entry] of dayListSnapshotCache) {
     if (
       entry.habitsRef !== habits ||
@@ -1211,7 +1228,7 @@ export function getDayListSnapshotForState(
         section: "active",
         stableKey: `active:${habit.id}`,
         checkboxState: isPast ? "unmarkedPast" : "unmarked",
-        currentStreak: streakMap.get(habit.id) ?? 0,
+        currentStreak: streakMap.get(habit.id)?.current ?? 0,
         completedAt: null,
       });
     }
@@ -1225,7 +1242,7 @@ export function getDayListSnapshotForState(
         section: "completed",
         stableKey: `completed:${habit.id}`,
         checkboxState: record.status,
-        currentStreak: streakMap.get(habit.id) ?? 0,
+        currentStreak: streakMap.get(habit.id)?.current ?? 0,
         completedAt: record.createdAt,
       });
     }
@@ -1314,22 +1331,23 @@ interface HabitStore {
   getDayListSnapshot(date: string, isPast: boolean): DayListSnapshot;
   preloadDayListSnapshotsWindow(centerDate: string, radius?: number): void;
   loadAllDayRecords(options?: HabitLoadOptions): Promise<boolean>;
-  createHabit(input: CreateHabitInput): Promise<Habit>;
-  updateHabit(id: number, input: Partial<UpdateHabitInput>): Promise<void>;
-  renameHabit(id: number, name: string): Promise<void>;
+  createHabit(input: CreateHabitInput, options?: HabitMutationOptions): Promise<Habit>;
+  updateHabit(id: number, input: Partial<UpdateHabitInput>, options?: HabitMutationOptions): Promise<void>;
+  renameHabit(id: number, name: string, options?: HabitMutationOptions): Promise<void>;
   reorderHabits(orderedIds: number[]): Promise<void>;
   archiveHabit(id: number): Promise<void>;
   restoreHabit(id: number): Promise<void>;
-  restoreHabits(ids: number[]): Promise<void>;
+  restoreHabits(ids: number[], options?: HabitMutationOptions): Promise<void>;
   deleteHabit(id: number): Promise<void>;
-  deleteHabits(ids: number[]): Promise<void>;
+  deleteHabits(ids: number[], options?: HabitMutationOptions): Promise<void>;
   markDay(
     habitId: number,
     date: string,
     status: DayStatus,
     reason?: string,
+    options?: HabitMutationOptions,
   ): Promise<boolean>;
-  unmarkDay(habitId: number, date: string): Promise<boolean>;
+  unmarkDay(habitId: number, date: string, options?: HabitMutationOptions): Promise<boolean>;
   resetInMemoryCaches(): void;
   refreshComputedData(): void;
   clearError(expectedRevision?: number): boolean;
@@ -1848,7 +1866,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
       releaseTombstoneRead();
     }
   },
-  async createHabit(input) {
+  async createHabit(input, options) {
     const writeSequence = getCurrentHabitWriteSequence();
     const creationEpoch = dataCacheEpoch;
     const now = new Date();
@@ -1944,12 +1962,13 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
         allHabits: state.allHabits.filter((habit) => habit.id !== optimisticId),
         ...createHabitErrorUpdate(
           error instanceof Error ? error.message : "Failed to create habit",
+          options,
         ),
       }));
       throw error;
     }
   },
-  async updateHabit(id, input) {
+  async updateHabit(id, input, options) {
     if (id <= 0 || pendingHabitDeletionIds.has(id)) return;
     const partitionedInput = partitionMixedHabitUpdateInput(input);
     if (partitionedInput) {
@@ -1958,8 +1977,8 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
       // can supersede unused non-destructive schedule work without losing the
       // other edit.
       await Promise.all([
-        get().updateHabit(id, partitionedInput.schedule),
-        get().updateHabit(id, partitionedInput.editable),
+        get().updateHabit(id, partitionedInput.schedule, options),
+        get().updateHabit(id, partitionedInput.editable, options),
       ]);
       return;
     }
@@ -2144,6 +2163,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
                 error instanceof Error
                   ? error.message
                   : "Failed to update habit",
+                options,
               ),
             };
           });
@@ -2151,6 +2171,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
           set(
             createHabitErrorUpdate(
               error instanceof Error ? error.message : "Failed to update habit",
+              options,
             ),
           );
         }
@@ -2336,6 +2357,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
                     error instanceof Error
                       ? error.message
                       : "Failed to update habit",
+                    options,
                   ),
                 };
               });
@@ -2541,7 +2563,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
       releasePrunedOverlays();
     }
   },
-  async renameHabit(id, name) {
+  async renameHabit(id, name, options) {
     if (id <= 0 || pendingHabitDeletionIds.has(id)) return;
     const updatedAt = new Date();
     const ownership = beginHabitMutation(id, ["name", "metadata"]);
@@ -2605,6 +2627,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
             ),
             ...createHabitErrorUpdate(
               error instanceof Error ? error.message : "Failed to rename habit",
+              options,
             ),
           };
         });
@@ -2612,6 +2635,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
         set(
           createHabitErrorUpdate(
             error instanceof Error ? error.message : "Failed to rename habit",
+            options,
           ),
         );
       }
@@ -2770,8 +2794,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
     const archivedHabit: Habit = {
       ...target,
       isArchived: true,
-      archivedAt: now.getTime(),
-      archiveHistory: startArchivePeriod(target.archiveHistory, now.getTime()),
+      ...startHabitArchive(target.archiveHistory, now.getTime()),
       updatedAt: now.getTime(),
     };
     const ownership = beginHabitMutation(id, [
@@ -2914,7 +2937,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
     if (id <= 0 || pendingHabitDeletionIds.has(id)) return;
     await get().restoreHabits([id]);
   },
-  async restoreHabits(ids) {
+  async restoreHabits(ids, options) {
     const uniqueIds = [...new Set(ids)].filter(
       (id) => id > 0 && !pendingHabitDeletionIds.has(id),
     );
@@ -3095,6 +3118,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
                 restoreError instanceof Error
                   ? restoreError.message
                   : "Failed to restore habits",
+                options,
               )
             : null),
         };
@@ -3109,7 +3133,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
     if (id <= 0) return;
     await get().deleteHabits([id]);
   },
-  async deleteHabits(ids) {
+  async deleteHabits(ids, options) {
     const deletedIds = new Set(
       ids.filter((id) => id > 0 && !pendingHabitDeletionIds.has(id)),
     );
@@ -3334,6 +3358,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
                 deleteError instanceof Error
                   ? deleteError.message
                   : "Failed to delete habits",
+                options,
               )
             : null),
         };
@@ -3346,7 +3371,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
       throw deleteError;
     }
   },
-  async markDay(habitId, date, status, reason) {
+  async markDay(habitId, date, status, reason, options) {
     if (habitId <= 0 || pendingHabitDeletionIds.has(habitId)) return false;
     if (date > format(new Date(), "yyyy-MM-dd")) return false;
     const stateBefore = get();
@@ -3612,6 +3637,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
         set(
           createHabitErrorUpdate(
             e instanceof Error ? e.message : "Failed to mark day",
+            options,
           ),
         );
         scheduleHabitReminderAfterRecordChange(get().habits, habitId);
@@ -3623,7 +3649,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
       return !ownedFailure;
     }
   },
-  async unmarkDay(habitId, date) {
+  async unmarkDay(habitId, date, options) {
     if (habitId <= 0 || pendingHabitDeletionIds.has(habitId)) return false;
     const stateBefore = get();
     const scheduleBarrier = captureHabitScheduleWriteBarrier(habitId);
@@ -3737,6 +3763,7 @@ export const useHabitStore = create<HabitStore>((set, get) => ({
         set(
           createHabitErrorUpdate(
             e instanceof Error ? e.message : "Failed to unmark day",
+            options,
           ),
         );
         scheduleHabitReminderAfterRecordChange(get().habits, habitId);

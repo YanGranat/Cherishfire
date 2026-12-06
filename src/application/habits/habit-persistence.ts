@@ -8,7 +8,7 @@ import type {
 import {
   closeArchivePeriod,
   isHabitTrackingActiveOnDate,
-  startArchivePeriod,
+  startHabitArchive,
 } from "@/domain/habits/archive-periods";
 import { planHabitScheduleEdit } from "@/domain/habits/schedule-edit";
 import { isHabitScheduledForDate } from "@/domain/habits/schedule";
@@ -330,13 +330,12 @@ export function createHabitPersistenceApplication(
         const persisted: Habit = {
           ...authoritative,
           isArchived: true,
-          archivedAt: now,
-          archiveHistory: startArchivePeriod(authoritative.archiveHistory, now),
+          ...startHabitArchive(authoritative.archiveHistory, now),
           updatedAt: now,
         };
         await session.patchHabit(habitId, {
           isArchived: true,
-          archivedAt: now,
+          archivedAt: persisted.archivedAt,
           archiveHistory: persisted.archiveHistory,
           updatedAt: now,
         });

@@ -174,6 +174,7 @@ function createLifecycleHarness(sources: LifecycleSources = {}) {
     }[] = [];
     const activeEditorSaveRef = { current: null as any };
     const activeEditorNoteIdRef = { current: null as number | null };
+    const activeEditorOffscreenRef = { current: false };
     const activeEditorTargetRef = { current: null };
     const activeEditorGeometryRef = { current: null };
     const completedEditorGeometryKeyRef = { current: null };
@@ -184,7 +185,7 @@ function createLifecycleHarness(sources: LifecycleSources = {}) {
     const environment = {
       editorSession,
       notesSession: { getSnapshot: () => ({ notes, generation: editorSession.generation }) },
-      activeEditorSaveRef, activeEditorNoteIdRef, activeEditorTargetRef,
+      activeEditorSaveRef, activeEditorNoteIdRef, activeEditorOffscreenRef, activeEditorTargetRef,
       activeEditorGeometryRef, completedEditorGeometryKeyRef, pendingEditorCorrectionRef,
       editorHandoffInProgressRef: { current: false },
       shouldScrollToNewNoteRef: { current: false },
@@ -206,6 +207,9 @@ function createLifecycleHarness(sources: LifecycleSources = {}) {
     const onEditingChange = loadSourceCallableForAudit<(...args: any[]) => boolean>(routeSource, "handleNoteEditingChange", environment);
     environment.handleNoteEditingChange = onEditingChange;
     const onEditorUnmount = loadSourceCallableForAudit<(...args: any[]) => void>(routeSource, "handleNoteEditorUnmount", environment);
+    const onViewabilityChange = loadSourceCallableForAudit<(event: {
+      changed: { item: NotesSessionNote; isViewable: boolean }[];
+    }) => void>(routeSource, "handleNoteListViewabilityChange", environment);
     return {
       editorSession, saves, geometry, onEditingChange, onEditorUnmount, recoveries,
       getNote: (id: number) => { const value = notes.find((item) => item.id === id); assert.ok(value); return value; },
@@ -216,6 +220,11 @@ function createLifecycleHarness(sources: LifecycleSources = {}) {
       setKeyboardVisible: (visible: boolean) => { environment.keyboardVisibleRef.current = visible; },
       setSaveAccepted: (value: boolean) => { saveAccepted = value; },
       setNotes: (value: NotesSessionNote[]) => { notes = value; },
+      setViewable: (id: number, isViewable: boolean) => {
+        const item = notes.find((entry) => entry.id === id);
+        assert.ok(item);
+        onViewabilityChange({ changed: [{ item, isViewable }] });
+      },
       onSave: environment.handleSave,
     };
   }
@@ -229,6 +238,7 @@ function createLifecycleHarness(sources: LifecycleSources = {}) {
         route.geometry.push({ ...metrics, requestId, targets });
       },
       recoveryDraft,
+      canApplyRecovery: undefined as ((note: NotesSessionNote, sequence: number) => boolean) | undefined,
       onRecoveryApplied: (noteId: number, sequence: number) => route.recoveries.push([noteId, sequence]),
     };
     let tree: Element;
@@ -307,6 +317,7 @@ function auditNotesRecoveryDelivery(routeSource: string): void {
         if (!visible) return false;
         composerRecoveries.push(value); return true;
       } } },
+      isExpectedNoteState: loadSourceCallableForAudit(routeSource, "isExpectedNoteState", {}),
       setNoteRecoveryDrafts: (update: (value: typeof recoveryMap) => typeof recoveryMap) => { recoveryMap = update(recoveryMap); },
       notesSession: { getSnapshot: () => currentSnapshot, acknowledgeRecovery: (generation: number, sequence: number) => {
         if (generation !== snapshot.generation || sequence !== 1) return false;
@@ -549,6 +560,51 @@ export function auditNoteEditorLifecycle(sources: LifecycleSources = {}): void {
     assert.deepEqual(route.recoveries, [[2, 7]], "recovery must be acknowledged after its later accepted editor entry");
     first.unmount(); second.unmount();
   }
+  {
+    const route = createRoute([note(1), note(2)]);
+    const first = mount(route, 1); first.edit(); first.type("Unfinished paragraph");
+    const second = mount(route, 2, { sequence: 7, text: "Recovered paragraph" });
+    assert.equal(second.isEditing(), false, "recovery must not take over a different editor");
+    assert.deepEqual(route.saves, [], "a background recovery must not submit the active draft");
+    assert.deepEqual(route.recoveries, [], "a deferred recovery must not be acknowledged");
+    first.save();
+    second.props.recoveryDraft = undefined; second.render();
+    second.props.recoveryDraft = { sequence: 7, text: "Recovered paragraph" }; second.render();
+    assert.equal(second.isEditing(), true);
+    assert.deepEqual(route.recoveries, [[2, 7]]);
+    first.unmount(); second.unmount();
+  }
+  {
+    const route = createRoute([note(1)]);
+    const card = mount(route, 1);
+    let acceptsRecovery = false;
+    card.props.canApplyRecovery = (currentNote, sequence) => {
+      assert.equal(currentNote.id, 1);
+      assert.equal(sequence, 3);
+      return acceptsRecovery;
+    };
+    card.props.recoveryDraft = { sequence: 3, text: "Unclaimed paragraph" }; card.render();
+    assert.equal(card.isEditing(), false, "a refused recovery offer must not enter TextInput");
+    assert.deepEqual(route.recoveries, [], "a refused recovery offer must not be acknowledged");
+    assert.deepEqual(route.getEditingIds(), []);
+    assert.equal(route.getDismissals(), 0);
+    acceptsRecovery = true;
+    card.props.recoveryDraft = undefined; card.render();
+    card.props.recoveryDraft = { sequence: 3, text: "Unclaimed paragraph" }; card.render();
+    assert.equal(card.isEditing(), true);
+    assert.equal(route.editorSession.getActiveDraft()?.text, "Unclaimed paragraph");
+    assert.deepEqual(route.recoveries, [[1, 3]], "a released recovery must only be acknowledged when actually opened");
+    card.unmount();
+  }
+  {
+    const route = createRoute([note(1)]);
+    const card = mount(route, 1);
+    card.props.onEditingChange = () => false;
+    card.props.recoveryDraft = { sequence: 3, text: "Unclaimed paragraph" }; card.render();
+    assert.equal(card.isEditing(), false);
+    assert.deepEqual(route.recoveries, [], "a refused editor handoff must not acknowledge or consume recovery");
+    card.unmount();
+  }
   for (const detached of [false, true]) {
     for (const continued of ["Pending text", "Pending text\nContinued", "", "Stored text"]) {
       const route = createRoute([note(1, "Pending text")]);
@@ -626,11 +682,11 @@ export function auditNoteEditorLifecycle(sources: LifecycleSources = {}): void {
   {
     const route = createRoute([note(1), note(2)]);
     const first = mount(route, 1); first.edit(); first.type(""); first.unmount();
-    const second = mount(route, 2); second.edit();
-    assert.equal(second.isEditing(), false, "an empty detached draft must block handoff");
+    const restored = mount(route, 1);
     assert.deepEqual(route.getEditingIds(), [1]);
-    assert.equal(mount(route, 1).input().props.defaultValue, "");
+    assert.equal(restored.input().props.defaultValue, "", "virtualization alone must not discard a blank draft");
     assert.equal(route.saves.length, 0);
+    restored.unmount();
   }
   {
     const pending = { ...note(-7), clientMutationId: "optimistic:1:7" };
@@ -703,6 +759,34 @@ export function auditNoteEditorLifecycle(sources: LifecycleSources = {}): void {
     assert.equal(route.getComposerReleasePending(), true, "a visible keyboard must hold the composer until it hides");
     first.unmount(); second.unmount();
   }
+  for (const detached of [false, true]) {
+    const route = createRoute([note(1), note(2)]);
+    const first = mount(route, 1); first.edit(); first.type("Pending paragraph");
+    if (detached) first.unmount();
+    route.setSaveAccepted(false);
+    const second = mount(route, 2); second.edit();
+    assert.equal(second.isEditing(), false, "a rejected handoff save must not mount the next editor");
+    assert.deepEqual(route.getSaveAttempts(), [[1, "Pending paragraph"]]);
+    assert.deepEqual(route.getEditingIds(), [1]);
+    assert.equal(route.editorSession.getActiveDraft()?.text, "Pending paragraph");
+    assert.equal(route.getDismissals(), 0);
+    route.setSaveAccepted(true);
+    second.edit();
+    assert.equal(second.isEditing(), true);
+    assert.deepEqual(route.saves, [[1, "Pending paragraph"]]);
+    if (!detached) first.unmount();
+    second.unmount();
+  }
+  {
+    const route = createRoute([note(1), note(2)]);
+    const first = mount(route, 1); first.edit(); first.type("Same as current projection");
+    route.setNotes([note(1, "Same as current projection"), note(2)]);
+    first.props.note = route.getNote(1); first.render();
+    const second = mount(route, 2); second.edit();
+    assert.equal(second.isEditing(), true);
+    assert.deepEqual(route.getSaveAttempts(), [], "handoff must not resubmit text that matches the latest note");
+    first.unmount(); second.unmount();
+  }
   {
     const route = createRoute([note(1)]);
     const card = mount(route, 1); card.edit(); card.type("Latest unsaved content"); card.unmount();
@@ -740,6 +824,25 @@ export function auditNoteEditorLifecycle(sources: LifecycleSources = {}): void {
     assert.deepEqual(route.getEditingIds(), [1], "blank Save must not dismiss the logical editor");
     assert.equal(route.getDismissals(), 0);
     restored.unmount();
+  }
+  for (const detached of [false, true]) {
+    const route = createRoute([note(1), note(2)]);
+    const first = mount(route, 1); first.edit(); first.type(" \n");
+    const second = mount(route, 2); second.edit();
+    assert.equal(second.isEditing(), false, "a visible blank editor must keep its draft");
+    if (detached) first.unmount();
+    else route.setViewable(1, false);
+    second.edit();
+    assert.equal(second.isEditing(), true, "an offscreen blank editor must allow an explicit handoff");
+    assert.deepEqual(route.saves, [], "a blank editor's persisted text must remain unchanged");
+    assert.equal(route.editorSession.getActiveDraft()?.noteId, 2);
+    assert.equal(route.getDismissals(), 0, "handing off an offscreen editor must not cycle the keyboard");
+    if (!detached) {
+      first.render();
+      assert.equal(first.isEditing(), false, "a mounted offscreen editor must also leave its native editor");
+      first.unmount();
+    }
+    second.unmount();
   }
   {
     const route = createRoute([note(1)]);
@@ -1060,6 +1163,31 @@ export function auditNoteEditorLifecycleMutations(): number {
     {
       source: { noteCard: replaceOnce(noteCard, "      if (!enterEditing(nextDraft)) return;", "      enterEditing(nextDraft);") },
       expected: "a refused editor handoff must not acknowledge or consume recovery",
+    },
+    {
+      source: { noteCard: replaceOnce(noteCard,
+        "    const activeDraft = editorSession.getActiveDraft();\n    if (activeDraft && activeDraft.clientMutationId !== note.clientMutationId) return;\n",
+        "") },
+      expected: "recovery must not take over a different editor",
+    },
+    {
+      source: { route: replaceOnce(route, "discardBlank: activeEditorOffscreenRef.current", "discardBlank: false") },
+      expected: "an offscreen blank editor must allow an explicit handoff",
+    },
+    {
+      source: { route: replaceOnce(route, "              const trimmed = previousDraft.text.trim();",
+        "              const trimmed = previousDraft.text.trim();\n              if (!trimmed) return false;") },
+      expected: "an offscreen blank editor must allow an explicit handoff",
+    },
+    {
+      source: { noteCard: replaceOnce(noteCard, "      if (!onSave(note.id, trimmed)) {",
+        "      if ((onSave(note.id, trimmed), false)) {") },
+      expected: "a rejected handoff save must not mount the next editor",
+    },
+    {
+      source: { noteCard: replaceOnce(noteCard, "    if (trimmed !== renderedNoteTextRef.current) {",
+        "    if (trimmed !== renderedNoteTextRef.current || (!dismissFocus && trimmed !== editorInitialText)) {") },
+      expected: "handoff must not resubmit text that matches the latest note",
     },
     {
       source: { route: replaceOnce(route,
