@@ -511,10 +511,15 @@ export default function CreateHabitScreen() {
               placeholder={t("creation.namePlaceholder")}
               maxLength={200}
               autoFocus
-              className="text-primary text-base px-md py-md min-h-[52px]"
+              className="text-primary text-base px-md min-h-[48px]"
               style={{
                 backgroundColor: inputBackgroundColor,
                 width: "100%",
+                textAlignVertical: "center",
+                includeFontPadding: false,
+                // Balance the visible glyphs within Android's single-line font metrics.
+                paddingTop: Platform.OS === "android" ? 11 : 12,
+                paddingBottom: Platform.OS === "android" ? 13 : 12,
               }}
               placeholderTextColor={palette.muted}
               cursorColor={accent}

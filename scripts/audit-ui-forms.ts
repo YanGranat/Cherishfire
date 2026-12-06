@@ -138,7 +138,7 @@ function auditCreateHeader(source: string): void {
       const fixture = createRenderFixture();
       const component = loadRender(source, "CreateHabitScreen", {
         React: fixture.react, ...fixture.react,
-        View: "View", Text: "Text", TextInput: "TextInput", Pressable: "Pressable",
+        View: "View", Text: "Text", TextInput: "TextInput", Pressable: "Pressable", Platform: { OS: "android" },
         MaterialIcons: "MaterialIcons", ScreenWrapper: "ScreenWrapper",
         InlineErrorBanner: "InlineErrorBanner", CreateHabitScheduleController: "ScheduleController",
         useRouter: () => ({ back() {} }), useSafeAreaInsets: () => ({ top: 0 }),
@@ -170,6 +170,14 @@ function auditCreateHeader(source: string): void {
       assert.equal(save.props.disabled, true);
       const inputs = elements(tree).filter((element) => element.type === "TextInput");
       assert.equal(inputs.length, 2);
+      assert.match(inputs[0].props.className, /\bmin-h-\[48px\]$/);
+      assert.equal(style(inputs[0].props.style).textAlignVertical, "center");
+      assert.equal(style(inputs[0].props.style).includeFontPadding, false);
+      assert.equal(style(inputs[0].props.style).paddingTop, 11);
+      assert.equal(style(inputs[0].props.style).paddingBottom, 13);
+      assert.equal(inputs[0].props.autoFocus, true);
+      assert.match(inputs[1].props.className, /\bmin-h-\[120px\]$/);
+      assert.equal(inputs[1].props.textAlignVertical, "top");
       for (const input of inputs) {
         assert.equal(input.props.cursorColor, accent);
         assert.equal(input.props.selectionColor, accent);
@@ -404,6 +412,8 @@ for (const [target, replacement] of [
 for (const [source, target, replacement, audit] of [
   [createSource, "flexShrink: 1, minWidth: 0", "flexShrink: 0, minWidth: 0", auditCreateHeader],
   [createSource, "cursorColor={accent}", 'cursorColor="#4D4D4D"', auditCreateHeader],
+  [createSource, "min-h-[48px]", "min-h-[52px]", auditCreateHeader],
+  [createSource, "includeFontPadding: false", "includeFontPadding: true", auditCreateHeader],
   [dateSource, "marginVertical: -2", "marginVertical: 0", auditDateControls],
   [dateSource, "height: 44", "height: 24", auditDateControls],
   [dateSource, "lineHeight: 20", "lineHeight: 18", auditDateControls],

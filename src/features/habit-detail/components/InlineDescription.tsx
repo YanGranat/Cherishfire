@@ -36,17 +36,19 @@ interface InlineDescriptionProps {
   } | null;
 }
 const INPUT_LINE_HEIGHT = 22;
-const INPUT_VERTICAL_PADDING = 10;
+const INPUT_PADDING_TOP = 10;
+const INPUT_PADDING_BOTTOM = 0;
+const INPUT_VERTICAL_PADDING = INPUT_PADDING_TOP + INPUT_PADDING_BOTTOM;
 const INPUT_HORIZONTAL_PADDING = 12;
 const MIN_VISIBLE_LINES = DESCRIPTION_LINES_MIN;
 const MAX_VISIBLE_LINES = DESCRIPTION_LINES_MAX;
-const INPUT_MIN_HEIGHT = 44;
+const INPUT_MIN_HEIGHT = 34;
 const PREVIEW_SELECTION = { start: 0, end: 0 };
 function clampVisibleLines(lines: number): number {
   return clampDescriptionVisibleLines(lines);
 }
 function linesToHeight(lines: number): number {
-  const raw = lines * INPUT_LINE_HEIGHT + INPUT_VERTICAL_PADDING * 2;
+  const raw = lines * INPUT_LINE_HEIGHT + INPUT_VERTICAL_PADDING;
   return Math.max(INPUT_MIN_HEIGHT, Math.round(raw));
 }
 function clampHeight(height: number): number {
@@ -55,7 +57,7 @@ function clampHeight(height: number): number {
   return Math.max(min, Math.min(max, height));
 }
 function heightToLines(height: number): number {
-  const contentHeight = Math.max(0, height - INPUT_VERTICAL_PADDING * 2);
+  const contentHeight = Math.max(0, height - INPUT_VERTICAL_PADDING);
   const raw = contentHeight / INPUT_LINE_HEIGHT;
   return clampVisibleLines(raw);
 }
@@ -240,9 +242,9 @@ export const InlineDescription = React.memo(function InlineDescription({
     () => heightToLines(inputHeight),
     [inputHeight],
   );
-  const previewBottomPadding = INPUT_VERTICAL_PADDING + Math.max(
+  const previewBottomPadding = INPUT_PADDING_BOTTOM + Math.max(
     0,
-    inputHeight - (liveVisibleLines * INPUT_LINE_HEIGHT + INPUT_VERTICAL_PADDING * 2),
+    inputHeight - (liveVisibleLines * INPUT_LINE_HEIGHT + INPUT_VERTICAL_PADDING),
   );
   useEffect(() => {
     if (!registerSaveHandler) return;
@@ -309,8 +311,8 @@ export const InlineDescription = React.memo(function InlineDescription({
             height: inputHeight,
             maxHeight: linesToHeight(MAX_VISIBLE_LINES),
             paddingHorizontal: INPUT_HORIZONTAL_PADDING,
-            paddingTop: INPUT_VERTICAL_PADDING,
-            paddingBottom: editing ? INPUT_VERTICAL_PADDING : previewBottomPadding,
+            paddingTop: INPUT_PADDING_TOP,
+            paddingBottom: editing ? INPUT_PADDING_BOTTOM : previewBottomPadding,
             lineHeight: INPUT_LINE_HEIGHT,
           }}
           textAlignVertical="top"
@@ -326,8 +328,8 @@ export const InlineDescription = React.memo(function InlineDescription({
             minHeight: INPUT_MIN_HEIGHT,
             height: inputHeight,
             paddingHorizontal: INPUT_HORIZONTAL_PADDING,
-            paddingTop: INPUT_VERTICAL_PADDING,
-            paddingBottom: INPUT_VERTICAL_PADDING,
+            paddingTop: INPUT_PADDING_TOP,
+            paddingBottom: INPUT_PADDING_BOTTOM,
           }}
         >
           <Text

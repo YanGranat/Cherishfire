@@ -32,6 +32,7 @@ import { getDialogViewportHeight } from "./dialog-layout";
 interface DialogAction {
   label: string;
   onPress: () => void;
+  accessibilityRole?: "button" | "link";
   variant?: "default" | "destructive";
   role?: "cancel";
   tone?: "accent" | "muted";
@@ -342,7 +343,7 @@ export function Dialog({
                       }
                 }
                 disabled={action.disabled}
-                accessibilityRole="button"
+                accessibilityRole={action.accessibilityRole ?? "button"}
                 accessibilityState={{ disabled: action.disabled }}
                 className={
                   isAboutVariant

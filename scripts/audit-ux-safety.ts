@@ -4498,8 +4498,10 @@ function assertDescriptionResizeLifecycle(source: string): void {
   };
   const geometry: Record<string, unknown> = {
     INPUT_LINE_HEIGHT: readGeometryConstant("INPUT_LINE_HEIGHT", 22),
-    INPUT_VERTICAL_PADDING: readGeometryConstant("INPUT_VERTICAL_PADDING", 10),
-    INPUT_MIN_HEIGHT: readGeometryConstant("INPUT_MIN_HEIGHT", 44),
+    INPUT_VERTICAL_PADDING:
+      readGeometryConstant("INPUT_PADDING_TOP", 10) +
+      readGeometryConstant("INPUT_PADDING_BOTTOM", 0),
+    INPUT_MIN_HEIGHT: readGeometryConstant("INPUT_MIN_HEIGHT", 34),
     MIN_VISIBLE_LINES: DESCRIPTION_LINES_MIN,
     MAX_VISIBLE_LINES: DESCRIPTION_LINES_MAX,
     clampVisibleLines: clampDescriptionVisibleLines,
@@ -4515,6 +4517,15 @@ function assertDescriptionResizeLifecycle(source: string): void {
   geometry.heightToLines = loadSourceCallableForAudit<
     (height: number) => number
   >(source, "heightToLines", geometry);
+  const linesToHeight = geometry.linesToHeight as (lines: number) => number;
+  const heightToLines = geometry.heightToLines as (height: number) => number;
+  for (let lines = DESCRIPTION_LINES_MIN; lines <= DESCRIPTION_LINES_MAX; lines++) {
+    const height = linesToHeight(lines);
+    assert.equal(height, Math.max(34, lines * 22 + 10));
+    assert.equal(heightToLines(height), lines);
+    assert.equal(height - 10, Math.max(44, lines * 22 + 20) - 20,
+      "removing the trailing clearance must preserve the text viewport");
+  }
   const cleanupFactories: string[] = [];
   const visit = (node: ts.Node): void => {
     if (
@@ -4553,9 +4564,9 @@ function assertDescriptionResizeLifecycle(source: string): void {
   };
   const createFixture = (editable = true) => {
     const active = { current: false };
-    const inputHeight = { current: 64 };
-    const dragStart = { current: 64 };
-    let renderedHeight = 64;
+    const inputHeight = { current: 54 };
+    const dragStart = { current: 54 };
+    let renderedHeight = 54;
     let visibleLines = 2;
     const writes: {
       habitId: number;
@@ -4662,12 +4673,12 @@ function assertDescriptionResizeLifecycle(source: string): void {
   );
   assert.equal(
     fixture.getHeight(),
-    130,
+    120,
     "release must snap the continuous height to complete lines",
   );
   assert.equal(fixture.getLines(), 5);
-  assert.equal(fixture.inputHeight.current, 130);
-  assert.equal(fixture.dragStart.current, 130);
+  assert.equal(fixture.inputHeight.current, 120);
+  assert.equal(fixture.dragStart.current, 120);
   fixture.writes[0].complete?.({
     status: "committed",
     isLatest: true,
@@ -4675,7 +4686,7 @@ function assertDescriptionResizeLifecycle(source: string): void {
   });
   assert.equal(
     fixture.getHeight(),
-    130,
+    120,
     "successful persistence must retain the snapped height",
   );
   fixture.writes[0].complete?.({
@@ -4685,7 +4696,7 @@ function assertDescriptionResizeLifecycle(source: string): void {
   });
   assert.equal(
     fixture.getHeight(),
-    130,
+    120,
     "an older failed resize must not replace the current height",
   );
   fixture.writes[0].complete?.({
@@ -4695,12 +4706,12 @@ function assertDescriptionResizeLifecycle(source: string): void {
   });
   assert.equal(
     fixture.getHeight(),
-    86,
+    76,
     "the latest failed resize must restore its durable height",
   );
   assert.equal(fixture.getLines(), 3);
-  assert.equal(fixture.inputHeight.current, 86);
-  assert.equal(fixture.dragStart.current, 86);
+  assert.equal(fixture.inputHeight.current, 76);
+  assert.equal(fixture.dragStart.current, 76);
   fixture.handlers.onPanResponderGrant();
   fixture.handlers.onPanResponderMove(null, { dy: 100_000 });
   fixture.commitHeight();
@@ -4711,13 +4722,13 @@ function assertDescriptionResizeLifecycle(source: string): void {
     "a later gesture must acquire a fresh resize admission",
   );
   assert.equal(fixture.writes[1].lines, DESCRIPTION_LINES_MAX);
-  assert.equal(fixture.getHeight(), 900);
+  assert.equal(fixture.getHeight(), 890);
   fixture.handlers.onPanResponderGrant();
   fixture.handlers.onPanResponderMove(null, { dy: -100_000 });
   fixture.commitHeight();
   fixture.handlers.onPanResponderRelease();
   assert.equal(fixture.writes[2].lines, DESCRIPTION_LINES_MIN);
-  assert.equal(fixture.getHeight(), 44);
+  assert.equal(fixture.getHeight(), 34);
   fixture.handlers.onPanResponderGrant();
   fixture.cleanup();
   fixture.handlers.onPanResponderRelease();
@@ -4756,10 +4767,11 @@ function assertDescriptionResizeLifecycle(source: string): void {
     0,
     "a read-only description must not acquire resize admission",
   );
-  assert.equal(readOnly.getHeight(), 64);
+  assert.equal(readOnly.getHeight(), 54);
 }
 assertDescriptionResizeLifecycle(inlineDescription);
 for (const [before, after] of [
+  ["const INPUT_PADDING_BOTTOM = 0;", "const INPUT_PADDING_BOTTOM = 10;"],
   ["if (!resizeGestureActiveRef.current) return;", ""],
   [
     "resizeGestureActiveRef.current = true;",

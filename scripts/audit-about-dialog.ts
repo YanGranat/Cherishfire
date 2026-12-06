@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import * as colors from "../src/theme/colors";
 import * as tokens from "../src/theme/tokens";
+import type { ColorScheme } from "../src/types/settings";
 import { privacyPolicy } from "../src/features/settings/privacy-policy";
 import notices from "../assets/third_party_notices.json";
 import * as dialogLayout from "../src/components/ui/dialog-layout";
@@ -139,12 +140,13 @@ function auditRendering(transform?: (source: string) => string): void {
   let mode: "light" | "dark" = "light";
   let language = "en";
   let windowWidth = 360;
+  let colorScheme: ColorScheme = "orange";
   const closeCalls: unknown[][] = [];
   const openedUrls: string[] = [];
   const onClose = (...args: unknown[]) => closeCalls.push(args);
   const preferences = {
     useVisualEffectiveMode: () => mode,
-    useVisualColorScheme: () => "orange",
+    useVisualColorScheme: () => colorScheme,
   };
   const translation = {
     useTranslation: () => ({
@@ -243,10 +245,6 @@ function auditRendering(transform?: (source: string) => string): void {
       openedUrls.length = 0;
       const about = AboutDialog({ visible: true, onClose });
       assert.deepEqual(openedUrls, [], "rendering About must not open a browser");
-      const repositoryLink = only(about, "Pressable", (element) => element.props.accessibilityRole === "link");
-      assert.equal(only(repositoryLink, "Text").props.children, "GitHub");
-      (repositoryLink.props.onPress as () => void)();
-      assert.deepEqual(openedUrls, ["https://github.com/YanGranat/Cherishfire"]);
       assert.equal(about.type, Dialog);
       assert.equal(about.props.variant, "about");
       assert.equal(about.props.contentBackgroundColor, palette.menuSurface);
@@ -256,23 +254,20 @@ function auditRendering(transform?: (source: string) => string): void {
         fontWeight: "400",
         marginBottom: 16,
       });
-      assert.deepEqual(about.props.contentStyle, { paddingBottom: 12 });
       assert.deepEqual(about.props.actionsContainerStyle, {
         width: "100%",
-        justifyContent: "flex-end",
-        columnGap: 0,
+        justifyContent: "space-between",
       });
-      assert.deepEqual(about.props.actionButtonStyle, { paddingHorizontal: 0 });
+      assert.deepEqual(about.props.actionButtonStyle, { paddingStart: 0, paddingEnd: 0 });
       const actions = about.props.actions as Record<string, unknown>[];
-      assert.equal(actions.length, 1);
+      assert.equal(actions.length, 2);
       assert.equal(
-        actions[0].onPress,
+        actions[1].onPress,
         onClose,
         "Close must keep the supplied handler identity",
       );
-      assert.equal(actions[0].role, "cancel");
-      assert.equal(actions[0].tone, "muted");
-      assert.equal(actions[0].label, expected.close);
+      assert.equal(actions[1].role, "cancel");
+      assert.equal(actions[1].label, expected.close);
       for (const width of [280, 360, 800]) {
         windowWidth = width;
         const modal = Dialog(about.props);
@@ -292,7 +287,7 @@ function auditRendering(transform?: (source: string) => string): void {
         assert.equal(cardStyle.maxHeight, 752);
         assert.equal(cardStyle.paddingTop, 24);
         assert.equal(cardStyle.paddingHorizontal, 24);
-        assert.equal(cardStyle.paddingBottom, 12);
+        assert.equal(cardStyle.paddingBottom, 24);
         assert.equal(cardStyle.backgroundColor, palette.menuSurface);
         const text = only(
           modal,
@@ -310,22 +305,44 @@ function auditRendering(transform?: (source: string) => string): void {
           Number(closeText.fontSize) < Number(deleteText.fontSize),
           "About must preserve a quieter action hierarchy than destructive confirmations",
         );
-        assert.equal(
-          Number(cardStyle.paddingBottom) +
-            (44 - Number(closeText.lineHeight)) / 2,
-          24.5,
-          "the nominal footer edge gap must balance the 24dp top inset",
-        );
-        const button = only(
+        const footer = only(
           modal,
-          "Pressable",
-          (element) => element.props.accessibilityRole === "button",
+          "View",
+          ({ props }) => style(props.style).width === "100%" &&
+            style(props.style).flexWrap === "wrap",
         );
+        assert.equal(style(footer.props.style).justifyContent, "space-between");
+        const repositoryLink = only(modal, "Pressable", ({ props }) => props.accessibilityRole === "link");
+        const button = only(modal, "Pressable", ({ props }) => props.accessibilityRole === "button");
+        assert.deepEqual(footer.props.children, [repositoryLink, button],
+          "GitHub and Close must be the first and last actions in the same footer");
+        const repositoryText = only(repositoryLink, "Text");
+        assert.equal(repositoryText.props.children, "GitHub");
+        assert.equal(style(repositoryText.props.style).color, colors.getAccentScheme("orange").base);
+        assert.doesNotMatch(String(repositoryText.props.className), /\bunderline\b/);
+        const repositoryButtonStyle = style(repositoryLink.props.style);
+        assert.equal(repositoryButtonStyle.minWidth, 44);
+        assert.equal(repositoryButtonStyle.paddingStart, 0);
+        assert.equal(repositoryButtonStyle.paddingEnd, 0);
+        assert.equal(repositoryButtonStyle.alignItems, "flex-start",
+          "GitHub's text shares the content's leading edge even when its tap target is wider");
+        assert.equal(repositoryLink.props.className, button.props.className,
+          "footer controls must use the same vertical touch geometry");
+        const priorCloseCalls = closeCalls.length;
+        const priorOpenedUrls: number = openedUrls.length;
+        (repositoryLink.props.onPress as () => void)();
+        assert.deepEqual(openedUrls.slice(priorOpenedUrls), ["https://github.com/YanGranat/Cherishfire"]);
+        assert.equal(closeCalls.length, priorCloseCalls, "GitHub must not act as Close");
         assert.equal(
           button.props.className,
           "min-h-[44px] px-md items-center justify-center active:opacity-60",
         );
-        assert.deepEqual(style(button.props.style), { maxWidth: "100%", paddingHorizontal: 0 });
+        const closeButtonStyle = style(button.props.style);
+        assert.equal(closeButtonStyle.paddingStart, 0);
+        assert.equal(closeButtonStyle.paddingEnd, 12);
+        assert.equal(closeButtonStyle.marginStart, "auto",
+          "Close must stay at the trailing edge if the footer wraps");
+        assert.equal(closeButtonStyle.maxWidth, "100%");
         assert.deepEqual(button.props.accessibilityState, {
           disabled: undefined,
         });
@@ -374,12 +391,42 @@ function auditRendering(transform?: (source: string) => string): void {
           assert.equal(closeCalls.length, ++expectedCloseCount);
           assert.deepEqual(closeCalls.at(-1), []);
         }
+        assert.equal(openedUrls.length, priorOpenedUrls + 1, "dismissal must not open GitHub");
       }
       assert.equal(
         Dialog(AboutDialog({ visible: false, onClose }).props).props.visible,
         false,
       );
     }
+  }
+
+  const accentCases = [
+    { mode: "light", scheme: "#FFFFFF", fallback: true },
+    { mode: "light", scheme: "citron", fallback: true },
+    { mode: "light", scheme: "#B8B8B8", fallback: true },
+    { mode: "light", scheme: "#B7B7B7", fallback: false },
+    { mode: "dark", scheme: "#0F0F0F", fallback: true },
+    { mode: "dark", scheme: "navy", fallback: true },
+    { mode: "dark", scheme: "#454545", fallback: true },
+    { mode: "dark", scheme: "#464646", fallback: false },
+  ] as const;
+  for (const fixture of accentCases) {
+    mode = fixture.mode;
+    colorScheme = fixture.scheme;
+    const palette = mode === "light" ? colors.lightTheme : colors.darkTheme;
+    const accent = colors.getAccentScheme(colorScheme).base;
+    const modal = Dialog(AboutDialog({ visible: true, onClose }).props);
+    const link = only(modal, "Pressable", ({ props }) => props.accessibilityRole === "link");
+    assert.equal(style(only(link, "Text").props.style).color,
+      fixture.fallback ? palette.primary : accent,
+      `GitHub must keep a visible label in ${mode} with ${colorScheme}`);
+    const confirm = Dialog({
+      visible: true,
+      title: "Confirm",
+      actions: [{ label: "Proceed", tone: "accent", onPress: () => undefined }],
+    });
+    assert.equal(style(only(confirm, "Text", ({ props }) => props.children === "Proceed").props.style).color,
+      accent, "the About fallback must not recolor other dialog actions");
   }
 }
 
@@ -519,10 +566,17 @@ auditRendering();
 for (const [needle, replacement] of [
   ["fontSize: 13.5", "fontSize: 14.5"],
   ["lineHeight: 19", "lineHeight: 20"],
-  ["paddingBottom: 12", "paddingBottom: 22"],
+  ["actionsContainerStyle={{", "contentStyle={{ paddingBottom: 12 }}\n      actionsContainerStyle={{"],
+  ["paddingStart: 0,\n        paddingEnd: 0", "paddingHorizontal: 0"],
+  ["paddingEnd: 12", "paddingEnd: 0"],
   ["onPress: onClose", "onPress: () => onClose(0)"],
   ['t("about.description")', 't("about.version")'],
-  ['onPress={openRepository}', 'onPress={onClose}'],
+  ['onPress: openRepository', 'onPress: onClose'],
+  ['accessibilityRole: "link"', 'accessibilityRole: "button"'],
+  ['justifyContent: "space-between"', 'justifyContent: "flex-end"'],
+  ['marginStart: "auto"', 'marginStart: 0'],
+  ["< 2 ? palette.primary : accent", "< 1 ? palette.primary : accent"],
+  ["< 2 ? palette.primary : accent", "< 4.5 ? palette.primary : accent"],
 ]) {
   assert.ok(
     readFileSync(resolve(aboutFile), "utf8").includes(needle),

@@ -502,19 +502,23 @@ export function auditNotesVisibility(overrides: Sources = {}): void {
     const preview = mountComponent(overrides.description ?? read(sourcePaths.description), "InlineDescription", {
       habitId: 9, description: "Opening paragraph\nClosing paragraph", visible: true, onSave: () => true,
     }, lines);
-    const height = Math.max(44, lines * 22 + 20);
-    assert.equal(preview.input().props.style.height, height, "preview clipping must preserve the configured field height");
-    assert.equal(preview.input().props.style.paddingTop, 10, "preview clipping must not move the first glyph down");
-    assert.equal(preview.input().props.style.paddingBottom, lines === 1 ? 12 : 10, "the minimum-height remainder must not expose a partial second line");
+    const height = Math.max(34, lines * 22 + 10);
+    const previewStyle = preview.input().props.style;
+    assert.equal(previewStyle.height, height, "description must not reserve trailing padding twice");
+    assert.equal(previewStyle.paddingTop, 10, "preview clipping must not move the first glyph down");
+    assert.equal(previewStyle.paddingBottom, lines === 1 ? 2 : 0, "the minimum-height remainder must not expose a partial second line");
+    assert.equal(previewStyle.height - previewStyle.paddingTop - previewStyle.paddingBottom, lines * 22);
     preview.input().props.onFocus(); preview.render();
     assert.equal(preview.input().props.style.height, height);
-    assert.equal(preview.input().props.style.paddingBottom, 10, "editing must retain the original native content viewport");
+    assert.equal(preview.input().props.style.paddingBottom, 0);
+    assert.equal(preview.input().props.style.height - preview.input().props.style.paddingTop, Math.max(24, lines * 22),
+      "editing must retain the original native content viewport");
     preview.unmount();
   }
   const archivedDescription = mountComponent(overrides.description ?? read(sourcePaths.description), "InlineDescription", {
     habitId: 10, description: "A saved description", visible: true, editable: false, onSave: () => true,
   });
-  const archivedBody = find(archivedDescription.render(), (element) => element.type === "View" && element.props.style?.height === 86);
+  const archivedBody = find(archivedDescription.render(), (element) => element.type === "View" && element.props.style?.height === 76);
   assert.ok(archivedBody);
   assertSingleSurface(archivedBody);
   assert.equal(find(archivedDescription.render(), (element) => element.type === "TextInput"), null);
