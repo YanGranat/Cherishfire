@@ -54,7 +54,7 @@ export function AboutDialog({ visible, onClose }: AboutDialogProps) {
   const isDarkTheme = effectiveMode === "dark";
   const palette = isDarkTheme ? darkTheme : lightTheme;
   const githubColor = linkColor(getAccentScheme(colorScheme).base, palette);
-  const appVersion = Constants.expoConfig?.version ?? "1.5.131";
+  const appVersion = Constants.expoConfig?.version ?? "1.5.132";
   return (
     <Dialog
       visible={visible}
